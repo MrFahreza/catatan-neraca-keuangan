@@ -405,3 +405,13 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 @media (max-width: 760px) { .lbl-l { display: none; } .lbl-s { display: inline; } }
 .legend { flex-wrap: wrap; }
 .modal-body h4 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 10px; font-weight: 700; }
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237b776d' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  cursor: pointer;
+}
+.field input[list]::-webkit-calendar-picker-indicator { display: none !important; }
