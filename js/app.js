@@ -266,7 +266,7 @@
     const r = receiptFor(p.id, ym);
     return `<div class="item">
       ${salaryCheck(p, ym, r)}
-      <div class="grow"><div class="t">${esc(p.label)}</div><div class="d">${r ? `Diterima ${dateLabel(r.received_on)}` : "Gaji bulanan · belum diterima"}</div></div>
+      <div class="grow"><div class="t">${esc(p.label)}</div><div class="d">${r ? `Diterima ${dateLabel(r.received_on)}` : `Biasanya masuk akhir bulan (${dateLabel(`${ym}-${pad(daysIn(ym))}`)})`}</div></div>
       ${r ? "" : `<span class="pill warn">Menunggu</span>`}
       <div class="amt ${r ? "in" : "muted"}">${rp(r ? r.amount : p.amount)}</div>
       ${r ? `<button class="icon-btn" data-act="edit-receipt" data-id="${r.id}" aria-label="Ubah">⋯</button>` : ""}
@@ -614,7 +614,7 @@
           <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${S.ym}"></label>
           <label class="field"><span>Tanggal jatuh tempo</span><input type="number" name="day" min="1" max="31" required value="25"></label>
         </div>
-        <p class="hint">Cicilan dibuat otomatis tiap bulan. Nominal dan tanggal tiap cicilan tetap bisa diubah satu per satu.</p>`,
+        <p class="hint">Cicilan dibuat otomatis tiap bulan. Jika bulannya lebih pendek (mis. tanggal 31 di bulan 30 hari atau Februari), jatuh tempo bergeser ke hari terakhir bulan itu.</p>`,
       async (f) => {
         const count = Number(f.count), day = Number(f.day), amount = money(f.amount);
         const debt = await run(sb.from("debts").insert({ creditor: f.creditor.trim(), title: f.title.trim() || null }).select().single());
@@ -696,7 +696,7 @@
 
   Object.assign(actions, {
     "add-rec"() {
-      openModal("Tambah pengeluaran rutin", formRec() + `<p class="hint">Kosongkan "sampai bulan" jika berlaku terus. Tagihan muncul otomatis tiap bulan.</p>`, async (f) => {
+      openModal("Tambah pengeluaran rutin", formRec() + `<p class="hint">Kosongkan "sampai bulan" jika berlaku terus. Jika bulannya lebih pendek dari tanggal jatuh tempo (mis. 31), jatuh tempo bergeser ke hari terakhir bulan itu.</p>`, async (f) => {
         await run(sb.from("recurring_expenses").insert(recPayload(f)), "Pengeluaran rutin ditambahkan");
         await refresh();
       });
