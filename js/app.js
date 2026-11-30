@@ -162,6 +162,18 @@
   const modal = $("#modal");
   let modalSubmit = null;
 
+  function dayOptions(ym, selected) {
+    const n = ym ? daysIn(ym) : 31;
+    const sel = Number(selected) || 0;
+    const blank = !sel || (sel > n && sel >= 31);
+    const extra = sel > n && sel < 31 ? `<option value="${sel}" selected>${sel} (bergeser di bulan pendek)</option>` : "";
+    const days = Array.from({ length: n }, (_, i) => `<option value="${i + 1}" ${i + 1 === sel ? "selected" : ""}>${i + 1}</option>`).join("");
+    return `<option value="" ${blank ? "selected" : ""}>Akhir bulan</option>${days}${extra}`;
+  }
+
+  const daySelect = (name, ym, selected, monthField) => `<select name="${name}" ${monthField ? `data-month-field="${monthField}"` : ""}>${dayOptions(ym, selected)}</select>`;
+  const dayValue = (v) => (v ? Number(v) : 31);
+
   function openModal(title, body, onSubmit, submitLabel = "Simpan") {
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = body;
@@ -172,6 +184,10 @@
       const fmt = () => { const d = el.value.replace(/\D/g, ""); el.value = d ? Number(d).toLocaleString("id-ID") : ""; };
       el.addEventListener("input", fmt);
       fmt();
+    });
+    $$("select[data-month-field]", modal).forEach((sel) => {
+      const monthInput = $(`[name="${sel.dataset.monthField}"]`, modal);
+      if (monthInput) monthInput.addEventListener("change", () => { if (monthInput.value) sel.innerHTML = dayOptions(monthInput.value, sel.value); });
     });
     if (!modal.open) modal.showModal();
     const first = $("input, select", modal);
@@ -649,11 +665,11 @@
         </div>
         <div class="row2">
           <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${S.ym}"></label>
-          <label class="field"><span>Tanggal jatuh tempo</span><input type="number" name="day" min="1" max="31" required value="25"></label>
+          <label class="field"><span>Tanggal jatuh tempo</span>${daySelect("day", S.ym, 25, "start")}</label>
         </div>
-        <p class="hint">Cicilan dibuat otomatis tiap bulan. Jika bulannya lebih pendek (mis. tanggal 31 di bulan 30 hari atau Februari), jatuh tempo bergeser ke hari terakhir bulan itu.</p>`,
+        <p class="hint">Cicilan dibuat otomatis tiap bulan. Pilih "Akhir bulan" agar jatuh tempo selalu di hari terakhir tiap bulan (30, 31, atau 28/29).</p>`,
       async (f) => {
-        const count = Number(f.count), day = Number(f.day), amount = money(f.amount);
+        const count = Number(f.count), day = dayValue(f.day), amount = money(f.amount);
         const debt = await run(sb.from("debts").insert({ creditor: f.creditor.trim(), title: f.title.trim() || null }).select().single());
         const rows = Array.from({ length: count }, (_, k) => ({ debt_id: debt.id, seq: k + 1, due_date: dueDateFor(addMonths(f.start, k), day), amount }));
         const { error } = await sb.from("installments").insert(rows);
@@ -718,7 +734,7 @@
     return `<label class="field"><span>Nama</span><input name="name" required placeholder="mis. BPJS Kesehatan" value="${esc(e.name || "")}"></label>
       <div class="row2">
         <label class="field"><span>Nominal / bulan (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${e.amount ?? ""}"></label>
-        <label class="field"><span>Tanggal jatuh tempo</span><input type="number" name="day" min="1" max="31" required value="${e.due_day ?? 25}"></label>
+        <label class="field"><span>Tanggal jatuh tempo</span>${daySelect("day", e.start_month ? e.start_month.slice(0, 7) : S.ym, e.due_day ?? 25, "start")}</label>
       </div>
       <div class="row2">
         <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${e.start_month ? e.start_month.slice(0, 7) : S.ym}"></label>
@@ -728,12 +744,12 @@
 
   function recPayload(f) {
     if (f.end && f.end < f.start) { toast("Bulan akhir harus setelah bulan awal", true); throw new Error("range"); }
-    return { name: f.name.trim(), amount: money(f.amount), due_day: Number(f.day), start_month: `${f.start}-01`, end_month: f.end ? `${f.end}-01` : null };
+    return { name: f.name.trim(), amount: money(f.amount), due_day: dayValue(f.day), start_month: `${f.start}-01`, end_month: f.end ? `${f.end}-01` : null };
   }
 
   Object.assign(actions, {
     "add-rec"() {
-      openModal("Tambah pengeluaran rutin", formRec() + `<p class="hint">Kosongkan "sampai bulan" jika berlaku terus. Jika bulannya lebih pendek dari tanggal jatuh tempo (mis. 31), jatuh tempo bergeser ke hari terakhir bulan itu.</p>`, async (f) => {
+      openModal("Tambah pengeluaran rutin", formRec() + `<p class="hint">Kosongkan "sampai bulan" jika berlaku terus. Pilih "Akhir bulan" agar jatuh tempo selalu di hari terakhir tiap bulan.</p>`, async (f) => {
         await run(sb.from("recurring_expenses").insert(recPayload(f)), "Pengeluaran rutin ditambahkan");
         await refresh();
       });
@@ -794,10 +810,10 @@
       ${list}
       <h4>Jatuh tempo bulan ini</h4>
       <div class="row2" style="align-items:end">
-        <label class="field"><span>Tanggal penagihan (1–31)</span><input type="number" name="due" min="1" max="31" value="${(plPayFor(a.id, ym) || {}).due_day || a.due_day}"></label>
+        <label class="field"><span>Tanggal penagihan</span>${daySelect("due", ym, (plPayFor(a.id, ym) || {}).due_day || a.due_day)}</label>
         <div class="field"><button type="button" class="btn sm" data-act="save-pl-due" data-acc="${a.id}" data-ym="${ym}" style="width:100%;padding:11px">Simpan tanggal</button></div>
       </div>
-      <p class="hint">Jatuh tempo saat ini ${dateLabel(dueOf(a, ym))}. Berlaku hanya untuk bulan ini. Jika bulannya lebih pendek, bergeser ke hari terakhir.</p>
+      <p class="hint">Jatuh tempo saat ini ${dateLabel(dueOf(a, ym))}. Berlaku hanya untuk bulan ini. Kosongkan (Akhir bulan) untuk jatuh tempo di hari terakhir.</p>
       <h4>Tambah transaksi</h4>
       <div class="row2">
         <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
@@ -824,17 +840,16 @@
 
   const formPlAcc = (a = {}) => `<label class="field"><span>Nama</span><input name="name" required placeholder="mis. SPayLater" value="${esc(a.name || "")}"></label>
       <div class="row2">
-        <label class="field"><span>Jatuh tempo tanggal</span><input type="number" name="day" min="1" max="31" required value="${a.due_day ?? 25}"></label>
+        <label class="field"><span>Jatuh tempo tanggal</span>${daySelect("day", null, a.due_day ?? 25)}</label>
         <label class="field"><span>Transaksi ditagih</span><select name="offset"><option value="0" ${a.bill_offset === 0 ? "selected" : ""}>Bulan yang sama</option><option value="1" ${a.bill_offset === 1 || a.bill_offset === undefined ? "selected" : ""}>Bulan berikutnya</option></select></label>
       </div>`;
-  const plAccPayload = (f) => ({ name: f.name.trim(), due_day: Number(f.day), bill_offset: Number(f.offset) });
+  const plAccPayload = (f) => ({ name: f.name.trim(), due_day: dayValue(f.day), bill_offset: Number(f.offset) });
 
   Object.assign(actions, {
     async "save-pl-due"(el) {
       const a = S.plAccounts.find((x) => x.id === el.dataset.acc);
       const ym = el.dataset.ym;
-      const day = Number($('[name="due"]', modal).value);
-      if (!(day >= 1 && day <= 31)) { toast("Tanggal harus 1–31", true); return; }
+      const day = dayValue($('[name="due"]', modal).value);
       const pay = plPayFor(a.id, ym);
       if (pay) await run(sb.from("paylater_payments").update({ due_day: day }).eq("id", pay.id), "Tanggal penagihan disimpan");
       else await run(sb.from("paylater_payments").insert({ account_id: a.id, month: `${ym}-01`, amount: 0, paid_on: null, due_day: day }), "Tanggal penagihan disimpan");
