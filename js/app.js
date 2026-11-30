@@ -794,7 +794,7 @@
       ${list}
       <h4>Jatuh tempo bulan ini</h4>
       <div class="row2" style="align-items:end">
-        <label class="field"><span>Tanggal penagihan (1–31)</span><input type="number" name="due" min="1" max="31" value="${Number(dueOf(a, ym).slice(8))}"></label>
+        <label class="field"><span>Tanggal penagihan (1–31)</span><input type="number" name="due" min="1" max="31" value="${(plPayFor(a.id, ym) || {}).due_day || a.due_day}"></label>
         <div class="field"><button type="button" class="btn sm" data-act="save-pl-due" data-acc="${a.id}" data-ym="${ym}" style="width:100%;padding:11px">Simpan tanggal</button></div>
       </div>
       <p class="hint">Jatuh tempo saat ini ${dateLabel(dueOf(a, ym))}. Berlaku hanya untuk bulan ini. Jika bulannya lebih pendek, bergeser ke hari terakhir.</p>
