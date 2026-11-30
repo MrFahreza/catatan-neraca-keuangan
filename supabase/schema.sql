@@ -92,6 +92,33 @@ create table if not exists public.expenses (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.paylater_accounts (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  due_day int not null check (due_day between 1 and 31),
+  bill_offset int not null default 0 check (bill_offset in (0, 1)),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.paylater_charges (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid not null references public.paylater_accounts(id) on delete cascade,
+  charged_on date not null,
+  bill_month date not null,
+  amount bigint not null check (amount >= 0),
+  note text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.paylater_payments (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid not null references public.paylater_accounts(id) on delete cascade,
+  month date not null,
+  amount bigint not null check (amount >= 0),
+  paid_on date not null,
+  created_at timestamptz not null default now()
+);
+
 alter table public.salary_receipts drop constraint if exists salary_receipts_period_id_month_key;
 alter table public.recurring_payments drop constraint if exists recurring_payments_expense_id_month_key;
 
@@ -101,7 +128,8 @@ declare
 begin
   foreach t in array array[
     'salary_periods', 'salary_receipts', 'incomes', 'debts', 'installments',
-    'recurring_expenses', 'recurring_payments', 'expenses'
+    'recurring_expenses', 'recurring_payments', 'expenses',
+    'paylater_accounts', 'paylater_charges', 'paylater_payments'
   ]
   loop
     execute format('alter table public.%I add column if not exists updated_at timestamptz not null default now()', t);
@@ -116,6 +144,9 @@ end $$;
 
 create unique index if not exists salary_receipts_active_uq on public.salary_receipts (period_id, month) where deleted_at is null;
 create unique index if not exists recurring_payments_active_uq on public.recurring_payments (expense_id, month) where deleted_at is null;
+
+create unique index if not exists paylater_payments_active_uq on public.paylater_payments (account_id, month) where deleted_at is null;
+create index if not exists paylater_charges_idx on public.paylater_charges (account_id, bill_month);
 
 create index if not exists installments_due_idx on public.installments (due_date);
 create index if not exists installments_debt_idx on public.installments (debt_id);

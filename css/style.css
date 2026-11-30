@@ -404,3 +404,4 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 .lbl-s { display: none; }
 @media (max-width: 760px) { .lbl-l { display: none; } .lbl-s { display: inline; } }
 .legend { flex-wrap: wrap; }
+.modal-body h4 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 6px 0 10px; font-weight: 700; }

@@ -34,6 +34,9 @@
     recurring: [],
     recPayments: [],
     expenses: [],
+    plAccounts: [],
+    plCharges: [],
+    plPayments: [],
     kw: "hutang",
     incomes: [],
     debts: [],
@@ -42,6 +45,8 @@
 
   const receiptFor = (periodId, ym) => S.receipts.find((r) => r.period_id === periodId && r.month.slice(0, 7) === ym);
   const payFor = (expId, ym) => S.recPayments.find((p) => p.expense_id === expId && p.month.slice(0, 7) === ym);
+  const plPayFor = (accId, ym) => S.plPayments.find((p) => p.account_id === accId && p.month.slice(0, 7) === ym);
+  const plChargesFor = (accId, ym) => S.plCharges.filter((c) => c.account_id === accId && c.bill_month.slice(0, 7) === ym);
   const recActive = (e, ym) => e.start_month.slice(0, 7) <= ym && (!e.end_month || e.end_month.slice(0, 7) >= ym);
 
   function billItems(ym) {
@@ -50,13 +55,22 @@
     S.inst.forEach((i) => { counts[i.debt_id] = (counts[i.debt_id] || 0) + 1; });
     const inst = S.inst.filter((i) => i.due_date.startsWith(ym)).map((i) => {
       const d = debts[i.debt_id] || {};
-      return { kind: "inst", id: i.id, name: `${d.creditor || "-"}${d.title ? ` · ${d.title}` : ""}`, group: d.creditor || "-", sub: `Cicilan ${i.seq}/${counts[i.debt_id]}`, due_date: i.due_date, amount: i.amount, paid_on: i.paid_on };
+      return { kind: "inst", id: i.id, name: `${d.creditor || "-"}${d.title ? ` · ${d.title}` : ""}`, group: d.creditor || "-", sub: `Cicilan ${i.seq}/${counts[i.debt_id]}`, due_date: i.due_date, amount: i.amount, paid_on: i.paid_on, paid_amount: i.paid_on ? i.amount : 0 };
     });
     const rec = S.recurring.filter((e) => recActive(e, ym)).map((e) => {
       const p = payFor(e.id, ym);
-      return { kind: "rec", id: e.id, ym, name: e.name, group: e.name, sub: "Rutin bulanan", due_date: dueDateFor(ym, e.due_day), amount: p ? p.amount : e.amount, paid_on: p ? p.paid_on : null };
+      return { kind: "rec", id: e.id, ym, name: e.name, group: e.name, sub: "Rutin bulanan", due_date: dueDateFor(ym, e.due_day), amount: p ? p.amount : e.amount, paid_on: p ? p.paid_on : null, paid_amount: p && p.paid_on ? p.amount : 0 };
     });
-    return [...inst, ...rec];
+    const pl = S.plAccounts.map((a) => {
+      const ch = plChargesFor(a.id, ym);
+      const total = sum(ch, (c) => c.amount);
+      if (!total) return null;
+      const pay = plPayFor(a.id, ym);
+      const full = pay && pay.amount >= total;
+      const extra = pay && !full ? ` · tambahan ${rp(total - pay.amount)} setelah dibayar` : "";
+      return { kind: "pl", id: a.id, ym, name: a.name, group: a.name, sub: `Pay Later · ${ch.length} transaksi${extra}`, due_date: dueDateFor(ym, a.due_day), amount: total, paid_on: full ? pay.paid_on : null, paid_amount: pay ? Math.min(pay.amount, total) : 0 };
+    }).filter(Boolean);
+    return [...inst, ...rec, ...pl];
   }
 
   const debtById = () => Object.fromEntries(S.debts.map((d) => [d.id, d]));
@@ -69,7 +83,7 @@
     const other = sum(S.incomes.filter((i) => i.received_on.startsWith(ym)), (i) => i.amount);
     const bills = billItems(ym);
     const bill = sum(bills, (i) => i.amount);
-    const paid = sum(bills.filter((i) => i.paid_on), (i) => i.amount);
+    const paid = sum(bills, (i) => i.paid_amount);
     const exps = S.expenses.filter((e) => e.spent_on.startsWith(ym));
     const spent = sum(exps, (e) => e.amount);
     const income = salary + other;
@@ -126,7 +140,7 @@
 
   async function loadAll() {
     const live = (t) => sb.from(t).select("*").is("deleted_at", null);
-    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments] = await Promise.all([
+    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments] = await Promise.all([
       run(live("salary_periods").order("start_month")),
       run(live("salary_receipts")),
       run(live("incomes").order("received_on", { ascending: false })),
@@ -135,8 +149,11 @@
       run(live("installments").order("due_date")),
       run(live("recurring_expenses")),
       run(live("recurring_payments")),
+      run(live("paylater_accounts").order("created_at")),
+      run(live("paylater_charges")),
+      run(live("paylater_payments")),
     ]);
-    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments });
+    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments });
   }
 
   async function refresh() { await loadAll(); render(); }
@@ -155,7 +172,7 @@
       el.addEventListener("input", fmt);
       fmt();
     });
-    modal.showModal();
+    if (!modal.open) modal.showModal();
     const first = $("input, select", modal);
     if (first) first.focus();
   }
@@ -169,8 +186,8 @@
     const btn = $("#modal-submit");
     btn.disabled = true;
     try {
-      await modalSubmit(Object.fromEntries(new FormData(e.target)));
-      closeModal();
+      const out = await modalSubmit(Object.fromEntries(new FormData(e.target)));
+      if (out !== "keep") closeModal();
     } catch (_) {
       /* error already toasted */
     } finally {
@@ -181,7 +198,7 @@
   const money = (v) => Number(String(v || "").replace(/\D/g, "")) || 0;
 
   function eyebrow() {
-    if (S.tab === "kewajiban") return "Seluruh periode";
+    if (S.tab === "kewajiban") return S.kw === "paylater" ? monthLabel(S.ym) : "Seluruh periode";
     if (S.tab === "dashboard" && S.mode === "year") return `Tahun ${S.year}`;
     return monthLabel(S.ym);
   }
@@ -210,7 +227,7 @@
       </div>
       ${i.paid_on ? "" : isLate(i) ? `<span class="pill out">Terlambat</span>` : ""}
       <div class="amt">${rp(i.amount)}</div>
-      ${withEdit ? `<button class="icon-btn" data-act="${i.kind === "rec" ? "edit-rec" : "edit-inst"}" data-id="${i.id}" data-ym="${i.ym || ""}" aria-label="Ubah">⋯</button>` : ""}
+      ${withEdit ? `<button class="icon-btn" data-act="${{ rec: "edit-rec", pl: "open-pl" }[i.kind] || "edit-inst"}" data-id="${i.id}" data-ym="${i.ym || ""}" aria-label="Ubah">⋯</button>` : ""}
     </div>`;
   }
 
@@ -306,7 +323,7 @@
     ys.months.flatMap((x) => x.bills).forEach((i) => {
       byCreditor[i.group] ??= { bill: 0, paid: 0 };
       byCreditor[i.group].bill += i.amount;
-      if (i.paid_on) byCreditor[i.group].paid += i.amount;
+      byCreditor[i.group].paid += i.paid_amount;
     });
     if (t.spent) byCreditor["Pengeluaran lain"] = { bill: t.spent, paid: t.spent };
     const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
@@ -436,9 +453,27 @@
       </div>`;
   }
 
+  function viewPayLater() {
+    const items = billItems(S.ym).filter((b) => b.kind === "pl");
+    const cards = S.plAccounts.map((a) => {
+      const it = items.find((b) => b.id === a.id);
+      const n = plChargesFor(a.id, S.ym).length;
+      const state = !it ? `<span class="pill mute">Belum ada tagihan</span>` : it.paid_on ? `<span class="pill in">Lunas ${dateLabel(it.paid_on)}</span>` : isLate(it) ? `<span class="pill out">Terlambat</span>` : `<span class="pill warn">Belum dibayar</span>`;
+      return `<div class="card"><div class="plan-top"><div><div class="t" style="font-weight:700;font-size:17px">${esc(a.name)}</div>
+        <div class="muted" style="font-size:13px">Jatuh tempo tgl ${a.due_day} · transaksi ditagih ${a.bill_offset ? "bulan berikutnya" : "di bulan yang sama"}</div></div>
+        <div>${state}<button class="icon-btn" data-act="edit-pl-acc" data-id="${a.id}" aria-label="Ubah">⋯</button></div></div>
+        <div class="serif" style="font-size:28px;margin:10px 0 2px">${rp(it ? it.amount : 0)}</div>
+        <div class="muted" style="font-size:13px;margin-bottom:12px">Tagihan ${monthLabel(S.ym)} · ${n} transaksi</div>
+        <button class="btn primary sm" data-act="open-pl" data-id="${a.id}" data-ym="${S.ym}">+ Tambah transaksi</button></div>`;
+    }).join("");
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pay Later</h2></div><div class="controls">${periodBar("month")}<button class="btn primary" data-act="add-pl-acc">+ Akun Pay Later</button></div></div>
+      ${cards ? `<div class="grid cols2">${cards}</div>` : `<div class="card"><div class="empty">Belum ada akun Pay Later. Tambahkan SPayLater, TikTok PayLater, Gopay Pinjam, atau sejenisnya, lalu catat transaksinya tiap kali dipakai.</div></div>`}`;
+  }
+
   function viewKewajiban() {
     const seg = (v, label) => `<button data-act="kw" data-v="${v}" class="${S.kw === v ? "active" : ""}">${label}</button>`;
-    return `<div class="seg" style="margin-bottom:18px">${seg("hutang", "Hutang")}${seg("rutin", "Rutin bulanan")}</div>${S.kw === "rutin" ? viewRutin() : viewHutang()}`;
+    const body = { rutin: viewRutin, paylater: viewPayLater }[S.kw] || viewHutang;
+    return `<div class="seg" style="margin-bottom:18px">${seg("hutang", "Hutang")}${seg("rutin", "Rutin bulanan")}${seg("paylater", "Pay Later")}</div>${body()}`;
   }
 
   function viewRutin() {
@@ -526,6 +561,7 @@
 
     async toggle(el) {
       if (el.dataset.kind === "rec") return toggleRecurring(el.dataset.id, el.dataset.ym, el);
+      if (el.dataset.kind === "pl") return togglePayLater(el.dataset.id, el.dataset.ym, el);
       const i = S.inst.find((x) => x.id === el.dataset.id);
       if (!i) return;
       const prev = i.paid_on;
@@ -735,6 +771,86 @@
     },
   });
 
+  async function togglePayLater(accId, ym, el) {
+    const total = sum(plChargesFor(accId, ym), (c) => c.amount);
+    const pay = plPayFor(accId, ym);
+    el.disabled = true;
+    if (pay && pay.amount >= total) await softDelete("paylater_payments", "id", pay.id, nowIso(), "Ditandai belum dibayar");
+    else if (pay) await run(sb.from("paylater_payments").update({ amount: total, paid_on: todayStr() }).eq("id", pay.id), "Ditandai dibayar");
+    else await run(sb.from("paylater_payments").insert({ account_id: accId, month: `${ym}-01`, amount: total, paid_on: todayStr() }), "Ditandai dibayar");
+    await refresh();
+  }
+
+  function openPayLater(a, ym) {
+    const ch = plChargesFor(a.id, ym).sort((x, y) => x.charged_on.localeCompare(y.charged_on));
+    const total = sum(ch, (c) => c.amount);
+    const list = ch.length ? `<div class="list" style="margin-bottom:16px">${ch.map((c) => `<div class="item"><div class="grow"><div class="t">${esc(c.note || "Transaksi")}</div><div class="d">${dateLabel(c.charged_on)}</div></div><div class="amt">${rp(c.amount)}</div><button type="button" class="icon-btn" data-act="del-pl-charge" data-id="${c.id}" data-acc="${a.id}" data-ym="${ym}" aria-label="Hapus transaksi">×</button></div>`).join("")}</div>` : "";
+    openModal(`${a.name} · ${monthLabel(ym)}`, `
+      <div class="serif" style="font-size:30px">${rp(total)}</div>
+      <div class="muted" style="margin-bottom:14px">Total tagihan bulan ini · ${ch.length} transaksi · dijumlahkan otomatis</div>
+      ${list}
+      <h4>Tambah transaksi</h4>
+      <div class="row2">
+        <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
+        <label class="field"><span>Tanggal transaksi</span><input type="date" name="date" required value="${todayStr()}"></label>
+      </div>
+      <label class="field"><span>Catatan (opsional)</span><input name="note" placeholder="mis. beli sepatu"></label>
+      <div class="row2">
+        <label class="field"><span>Ditagih di bulan</span><input type="month" name="month" required value="${ym}"></label>
+        <label class="field"><span>Ulangi (bulan)</span><input type="number" name="repeat" min="1" max="36" value="1"></label>
+      </div>
+      <p class="hint">Isi "Ulangi" lebih dari 1 untuk cicilan Pay Later: nominal yang sama dibuat untuk beberapa bulan berturut-turut.</p>`,
+    async (f) => {
+      const n = Math.max(1, Math.min(36, Number(f.repeat) || 1));
+      const rows = Array.from({ length: n }, (_, k) => ({ account_id: a.id, charged_on: f.date, bill_month: `${addMonths(f.month, k)}-01`, amount: money(f.amount), note: f.note.trim() || null }));
+      await run(sb.from("paylater_charges").insert(rows), n > 1 ? `${n} bulan ditambahkan` : "Transaksi ditambahkan");
+      await refresh();
+      openPayLater(a, ym);
+      return "keep";
+    }, "Tambah");
+    const dateEl = $('[name="date"]', modal);
+    const monthEl = $('[name="month"]', modal);
+    dateEl.addEventListener("change", () => { if (dateEl.value) monthEl.value = addMonths(dateEl.value.slice(0, 7), a.bill_offset); });
+  }
+
+  const formPlAcc = (a = {}) => `<label class="field"><span>Nama</span><input name="name" required placeholder="mis. SPayLater" value="${esc(a.name || "")}"></label>
+      <div class="row2">
+        <label class="field"><span>Jatuh tempo tanggal</span><input type="number" name="day" min="1" max="31" required value="${a.due_day ?? 25}"></label>
+        <label class="field"><span>Transaksi ditagih</span><select name="offset"><option value="0" ${a.bill_offset === 0 ? "selected" : ""}>Bulan yang sama</option><option value="1" ${a.bill_offset === 1 || a.bill_offset === undefined ? "selected" : ""}>Bulan berikutnya</option></select></label>
+      </div>`;
+  const plAccPayload = (f) => ({ name: f.name.trim(), due_day: Number(f.day), bill_offset: Number(f.offset) });
+
+  Object.assign(actions, {
+    "open-pl"(el) { openPayLater(S.plAccounts.find((x) => x.id === el.dataset.id), el.dataset.ym); },
+    "add-pl-acc"() {
+      openModal("Tambah akun Pay Later", formPlAcc() + `<p class="hint">"Bulan berikutnya" artinya belanja di bulan ini baru ditagih bulan depan. Tiap transaksi tetap bisa dipindah bulan saat dicatat.</p>`, async (f) => {
+        await run(sb.from("paylater_accounts").insert(plAccPayload(f)), "Akun ditambahkan");
+        await refresh();
+      });
+    },
+    "edit-pl-acc"(el) {
+      const a = S.plAccounts.find((x) => x.id === el.dataset.id);
+      openModal("Ubah akun Pay Later", formPlAcc(a) + `<button type="button" class="btn danger sm" data-act="del-pl-acc" data-id="${a.id}">Hapus akun beserta transaksinya</button>`, async (f) => {
+        await run(sb.from("paylater_accounts").update(plAccPayload(f)).eq("id", a.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-pl-acc"(el) {
+      if (!confirmDelete("akun Pay Later ini beserta seluruh transaksinya")) return;
+      const ts = nowIso();
+      await softDelete("paylater_charges", "account_id", el.dataset.id, ts);
+      await softDelete("paylater_payments", "account_id", el.dataset.id, ts);
+      await softDelete("paylater_accounts", "id", el.dataset.id, ts, "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+    async "del-pl-charge"(el) {
+      await softDelete("paylater_charges", "id", el.dataset.id, nowIso(), "Transaksi dihapus");
+      await refresh();
+      openPayLater(S.plAccounts.find((x) => x.id === el.dataset.acc), el.dataset.ym);
+    },
+  });
+
   let trashCache = {};
   const TRASH = [
     ["salary_periods", "Gaji", (r) => `${r.label} · ${monthLabel(r.start_month.slice(0, 7))} – ${monthLabel(r.end_month.slice(0, 7))} · ${rp(r.amount)}`],
@@ -743,6 +859,8 @@
     ["debts", "Hutang", (r) => `${r.creditor}${r.title ? ` · ${r.title}` : ""}`],
     ["installments", "Cicilan", (r) => `${(debtById()[r.debt_id] || {}).creditor || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
     ["recurring_expenses", "Rutin", (r) => `${r.name} · ${rp(r.amount)}/bulan`],
+    ["paylater_accounts", "Pay Later", (r) => `${r.name} · jatuh tempo tgl ${r.due_day}`],
+    ["paylater_charges", "Transaksi Pay Later", (r) => `${(S.plAccounts.find((a) => a.id === r.account_id) || {}).name || "-"} · ${r.note || "Transaksi"} · ${dateLabel(r.charged_on)} · ${rp(r.amount)}`],
   ];
   const FORM_EXP = (e = {}) => `<label class="field"><span>Kategori</span><select name="category">${EXP_CATS.map((c) => `<option ${e.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
       <div class="row2">
@@ -805,7 +923,7 @@
       TRASH.forEach(([t, label, fmt], k) => {
         trashCache[t] = res[k].data;
         res[k].data
-          .filter((r) => t !== "installments" || debtById()[r.debt_id])
+          .filter((r) => (t !== "installments" || debtById()[r.debt_id]) && (t !== "paylater_charges" || S.plAccounts.some((a) => a.id === r.account_id)))
           .forEach((r) => rows.push({ t, label, text: fmt(r), id: r.id, at: r.deleted_at }));
       });
       rows.sort((a, b) => b.at.localeCompare(a.at));
@@ -814,9 +932,14 @@
     async restore(el) {
       const { table, id } = el.dataset;
       const row = trashCache[table].find((r) => r.id === id);
-      const children = { debts: ["installments", "debt_id"], salary_periods: ["salary_receipts", "period_id"], recurring_expenses: ["recurring_payments", "expense_id"] }[table];
+      const children = {
+        debts: [["installments", "debt_id"]],
+        salary_periods: [["salary_receipts", "period_id"]],
+        recurring_expenses: [["recurring_payments", "expense_id"]],
+        paylater_accounts: [["paylater_charges", "account_id"], ["paylater_payments", "account_id"]],
+      }[table] || [];
       await run(sb.from(table).update({ deleted_at: null }).eq("id", id));
-      if (children) await run(sb.from(children[0]).update({ deleted_at: null }).eq(children[1], id).eq("deleted_at", row.deleted_at));
+      for (const [ct, col] of children) await run(sb.from(ct).update({ deleted_at: null }).eq(col, id).eq("deleted_at", row.deleted_at));
       closeModal();
       toast("Dipulihkan");
       await refresh();
@@ -910,7 +1033,7 @@
 
   $("#logout").addEventListener("click", async () => {
     await sb.auth.signOut();
-    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], incomes: [], debts: [], inst: [] });
+    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], plAccounts: [], plCharges: [], plPayments: [], incomes: [], debts: [], inst: [] });
     showGate();
   });
 
