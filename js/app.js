@@ -135,6 +135,12 @@
 
   const money = (v) => Number(String(v || "").replace(/\D/g, "")) || 0;
 
+  function eyebrow() {
+    if (S.tab === "hutang") return "Seluruh periode";
+    if (S.tab === "dashboard" && S.mode === "year") return `Tahun ${S.year}`;
+    return monthLabel(S.ym);
+  }
+
   function periodBar(kind) {
     if (kind === "year") {
       return `<div class="period"><button data-act="prev" aria-label="Sebelumnya" ${S.year <= Number(MIN_YM.slice(0, 4)) ? "disabled" : ""}>‹</button><span class="label">${S.year}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
@@ -188,10 +194,18 @@
   }
 
   function heroHtml(t, title) {
+    const pct = t.bill ? Math.round((t.paid / t.bill) * 100) : 0;
+    const C = 2 * Math.PI * 52;
     return `<div class="hero">
-      <small>${title}</small>
-      <div class="big ${t.net < 0 ? "neg" : ""}">${rp(t.net)}</div>
-      <div class="sub">${t.net >= 0 ? "Surplus" : "Defisit"} setelah seluruh tagihan · ${rp(t.income)} pemasukan − ${rp(t.bill)} tagihan</div>
+      <div>
+        <small>${title}</small>
+        <div class="big ${t.net < 0 ? "neg" : ""}">${rp(t.net)}</div>
+        <div class="sub">${t.net >= 0 ? "Surplus" : "Defisit"} setelah seluruh tagihan · ${rp(t.income)} pemasukan − ${rp(t.bill)} tagihan</div>
+      </div>
+      <div class="ring" title="${rp(t.paid)} dari ${rp(t.bill)} tagihan sudah dibayar">
+        <svg viewBox="0 0 124 124"><circle class="bg" cx="62" cy="62" r="52"/><circle class="fg" cx="62" cy="62" r="52" stroke-dasharray="${(C * pct) / 100} ${C}"/></svg>
+        <div class="txt"><b>${pct}%</b><span>terbayar</span></div>
+      </div>
     </div>`;
   }
 
@@ -201,7 +215,7 @@
     const ys = yearSummary(S.mode === "year" ? S.year : Number(S.ym.slice(0, 4)));
     const selIdx = S.mode === "year" ? -1 : Number(S.ym.slice(5)) - 1;
 
-    const head = `<div class="page-head"><h2>Dashboard</h2><div class="controls">
+    const head = `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Dashboard</h2></div><div class="controls">
       <div class="seg"><button data-act="mode" data-v="month" class="${S.mode === "month" ? "active" : ""}">Bulan</button><button data-act="mode" data-v="year" class="${S.mode === "year" ? "active" : ""}">Tahun</button></div>
       ${periodBar(S.mode === "year" ? "year" : "month")}
     </div></div>`;
@@ -256,7 +270,7 @@
     }).join("");
     const t = ys.total;
 
-    return `<div class="page-head"><h2>Neraca</h2>${periodBar("month")}</div>
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Neraca</h2></div>${periodBar("month")}</div>
       <div class="ledger">
         <div class="card"><h3>Pemasukan</h3><div class="list">
           ${salaryRows.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.label)}</div><div class="d">Gaji bulanan</div></div><div class="amt in">${rp(p.amount)}</div></div>`).join("")}
@@ -286,7 +300,7 @@
     const paid = bills.filter((b) => b.paid_on);
     const unpaid = bills.filter((b) => !b.paid_on);
     const group = (title, arr, cls) => `<div class="card" style="margin-bottom:14px"><h3>${title} <span class="pill ${cls}">${arr.length}</span></h3>${arr.length ? `<div class="list">${arr.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada.</div>`}</div>`;
-    return `<div class="page-head"><h2>Rekap tagihan</h2>${periodBar("month")}</div>
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Rekap tagihan</h2></div>${periodBar("month")}</div>
       <div class="grid cols4" style="margin-bottom:14px">
         <div class="card stat"><div class="k"><i class="dot gold"></i>Total tagihan</div><div class="v">${rp(m.bill)}</div><div class="s">${bills.length} tagihan</div></div>
         <div class="card stat"><div class="k"><i class="dot in"></i>Sudah dibayar</div><div class="v in">${rp(m.paid)}</div><div class="s">${paid.length} tagihan</div></div>
@@ -301,7 +315,7 @@
     const incomes = S.incomes.filter((i) => i.received_on.startsWith(S.ym));
     const salary = [...S.salary].sort((a, b) => b.start_month.localeCompare(a.start_month));
     const m = monthSummary(S.ym);
-    return `<div class="page-head"><h2>Pemasukan</h2>${periodBar("month")}</div>
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pemasukan</h2></div>${periodBar("month")}</div>
       <div class="grid main">
         <div class="card"><h3>Pemasukan lain · ${monthLabel(S.ym)}</h3>
           <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button></div>
@@ -320,7 +334,7 @@
     S.debts.forEach((d) => { (groups[d.creditor] ??= []).push(d); });
     const names = Object.keys(groups).sort((a, b) => a.localeCompare(b));
     const outstanding = sum(S.inst.filter((i) => !i.paid_on), (i) => i.amount);
-    return `<div class="page-head"><h2>Hutang</h2><div class="controls"><span class="muted">Sisa total <b class="serif out">${rp(outstanding)}</b></span><button class="btn primary" data-act="add-debt">+ Tambah hutang</button></div></div>
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Hutang</h2></div><div class="controls"><span class="muted">Sisa total <b class="serif out">${rp(outstanding)}</b></span><button class="btn primary" data-act="add-debt">+ Tambah hutang</button></div></div>
       ${names.length ? names.map((n) => {
         const plans = groups[n].map((d) => ({ d, s: planStats(d.id) }));
         const total = sum(plans, (p) => p.s.total);
@@ -528,6 +542,14 @@
       input.focus();
     });
   });
+
+  const applyTheme = (t) => {
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem("theme", t); } catch (_) { /* storage unavailable */ }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = t === "dark" ? "#0f1613" : "#f4f1ea";
+  };
+  $$("[data-theme-toggle]").forEach((b) => b.addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark")));
 
   const gateMsg = (t, ok = false) => { const m = $("#gate-msg"); m.textContent = t; m.className = "gate-msg" + (ok ? " ok" : ""); };
 
