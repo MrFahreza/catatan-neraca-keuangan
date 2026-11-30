@@ -150,6 +150,8 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .page-head h2 { font-family: var(--serif); font-size: 28px; }
 .period { display: inline-flex; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 4px; }
 .period button { border: 0; background: none; width: 34px; height: 34px; border-radius: 10px; font-size: 18px; color: var(--muted); }
+.period button:disabled { opacity: .3; cursor: default; }
+.period button:disabled:hover { background: none; color: var(--muted); }
 .period button:hover { background: rgba(127, 127, 110, .12); color: var(--ink); }
 .period .label { min-width: 150px; text-align: center; font-weight: 700; }
 .seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }

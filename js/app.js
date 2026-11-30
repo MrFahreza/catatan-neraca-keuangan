@@ -7,6 +7,7 @@
   const sb = configured ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
 
   const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+  const MIN_YM = "2026-11";
   const CATEGORIES = ["Bonus", "Uang Dinas", "THR", "Pemberian", "Lainnya"];
 
   const pad = (n) => String(n).padStart(2, "0");
@@ -25,7 +26,7 @@
   const S = {
     tab: "dashboard",
     mode: "month",
-    ym: curYM(),
+    ym: curYM() < MIN_YM ? MIN_YM : curYM(),
     year: Number(curYM().slice(0, 4)),
     salary: [],
     incomes: [],
@@ -43,11 +44,11 @@
     const bill = sum(bills, (i) => i.amount);
     const paid = sum(bills.filter((i) => i.paid_on), (i) => i.amount);
     const income = salary + other;
-    return { ym, salary, other, income, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: income - paid };
+    return { ym, idx: Number(ym.slice(5)) - 1, salary, other, income, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: income - paid };
   }
 
   function yearSummary(y) {
-    const months = Array.from({ length: 12 }, (_, i) => monthSummary(`${y}-${pad(i + 1)}`));
+    const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`).filter((ym) => ym >= MIN_YM).map(monthSummary);
     const t = { income: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0 };
     months.forEach((m) => { for (const k in t) t[k] += m[k]; });
     t.net = t.income - t.bill;
@@ -136,9 +137,9 @@
 
   function periodBar(kind) {
     if (kind === "year") {
-      return `<div class="period"><button data-act="prev" aria-label="Sebelumnya">‹</button><span class="label">${S.year}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
+      return `<div class="period"><button data-act="prev" aria-label="Sebelumnya" ${S.year <= Number(MIN_YM.slice(0, 4)) ? "disabled" : ""}>‹</button><span class="label">${S.year}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
     }
-    return `<div class="period"><button data-act="prev" aria-label="Sebelumnya">‹</button><span class="label">${monthLabel(S.ym)}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
+    return `<div class="period"><button data-act="prev" aria-label="Sebelumnya" ${S.ym <= MIN_YM ? "disabled" : ""}>‹</button><span class="label">${monthLabel(S.ym)}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
   }
 
   const checkBtn = (i) => `<button class="check ${i.paid_on ? "on" : ""}" data-act="toggle" data-id="${i.id}" aria-label="${i.paid_on ? "Tandai belum dibayar" : "Tandai sudah dibayar"}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
@@ -166,13 +167,13 @@
 
   function chartHtml(months, selIndex) {
     const max = Math.max(1, ...months.map((m) => Math.max(m.income, m.bill)));
-    return `<div class="chart">${months.map((m, i) => `
-      <div class="col ${i === selIndex ? "sel" : ""}" title="${MONTHS[i]}: pemasukan ${rp(m.income)} · tagihan ${rp(m.bill)}">
+    return `<div class="chart">${months.map((m) => `
+      <div class="col ${m.idx === selIndex ? "sel" : ""}" title="${MONTHS[m.idx]}: pemasukan ${rp(m.income)} · tagihan ${rp(m.bill)}">
         <div class="bars">
           <div class="bar i" style="height:${(m.income / max) * 100}%"></div>
           <div class="bar o" style="height:${(m.bill / max) * 100}%"></div>
         </div>
-        <div class="m">${shortMonth(i)}</div>
+        <div class="m">${shortMonth(m.idx)}</div>
       </div>`).join("")}</div>
       <div class="legend"><span><i class="dot in"></i> Pemasukan</span><span><i class="dot out"></i> Tagihan</span></div>`;
   }
@@ -214,7 +215,7 @@
         `<div class="grid main" style="margin-top:14px">
           <div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>
           <div class="grid">
-            <div class="card"><h3>Setahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
+            <div class="card"><h3>Tahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
             <div class="card stat"><div class="k"><i class="dot out"></i>Total sisa hutang</div><div class="v">${rp(outstanding)}</div><div class="s">${activePlans} cicilan aktif · seluruh periode</div></div>
           </div>
         </div>`;
@@ -249,9 +250,9 @@
     const y = Number(S.ym.slice(0, 4));
     const ys = yearSummary(y);
     let run = 0;
-    const body = ys.months.map((x, i) => {
+    const body = ys.months.map((x) => {
       run += x.cash;
-      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[i]}</td><td>${rp(x.income)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.unpaid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td>${rp(run)}</td></tr>`;
+      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.unpaid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td>${rp(run)}</td></tr>`;
     }).join("");
     const t = ys.total;
 
@@ -498,8 +499,8 @@
   };
 
   function step(dir) {
-    if (S.tab === "dashboard" && S.mode === "year") S.year += dir;
-    else S.ym = addMonths(S.ym, dir);
+    if (S.tab === "dashboard" && S.mode === "year") S.year = Math.max(Number(MIN_YM.slice(0, 4)), S.year + dir);
+    else S.ym = addMonths(S.ym, dir) < MIN_YM ? MIN_YM : addMonths(S.ym, dir);
     render();
   }
 
