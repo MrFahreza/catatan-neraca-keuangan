@@ -66,9 +66,10 @@
       const total = sum(ch, (c) => c.amount);
       if (!total) return null;
       const pay = plPayFor(a.id, ym);
-      const full = pay && pay.amount >= total;
-      const extra = pay && !full ? ` · tambahan ${rp(total - pay.amount)} setelah dibayar` : "";
-      return { kind: "pl", id: a.id, ym, name: a.name, group: a.name, sub: `Pay Later · ${ch.length} transaksi${extra}`, due_date: dueDateFor(ym, a.due_day), amount: total, paid_on: full ? pay.paid_on : null, paid_amount: pay ? Math.min(pay.amount, total) : 0 };
+      const settled = pay && pay.paid_on;
+      const full = settled && pay.amount >= total;
+      const extra = settled && !full ? ` · tambahan ${rp(total - pay.amount)} setelah dibayar` : "";
+      return { kind: "pl", id: a.id, ym, name: a.name, group: a.name, sub: `Pay Later · ${ch.length} transaksi${extra}`, due_date: dueDateFor(ym, (pay && pay.due_day) || a.due_day), amount: total, paid_on: full ? pay.paid_on : null, paid_amount: settled ? Math.min(pay.amount, total) : 0 };
     }).filter(Boolean);
     return [...inst, ...rec, ...pl];
   }
@@ -463,7 +464,7 @@
         <div class="muted" style="font-size:13px">Jatuh tempo tgl ${a.due_day} · transaksi ditagih ${a.bill_offset ? "bulan berikutnya" : "di bulan yang sama"}</div></div>
         <div>${state}<button class="icon-btn" data-act="edit-pl-acc" data-id="${a.id}" aria-label="Ubah">⋯</button></div></div>
         <div class="serif" style="font-size:28px;margin:10px 0 2px">${rp(it ? it.amount : 0)}</div>
-        <div class="muted" style="font-size:13px;margin-bottom:12px">Tagihan ${monthLabel(S.ym)} · ${n} transaksi</div>
+        <div class="muted" style="font-size:13px;margin-bottom:12px">Tagihan ${monthLabel(S.ym)} · ${n} transaksi${it ? ` · jatuh tempo ${dateLabel(it.due_date)}` : ""}</div>
         <button class="btn primary sm" data-act="open-pl" data-id="${a.id}" data-ym="${S.ym}">+ Tambah transaksi</button></div>`;
     }).join("");
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pay Later</h2></div><div class="controls">${periodBar("month")}<button class="btn primary" data-act="add-pl-acc">+ Akun Pay Later</button></div></div>
@@ -775,11 +776,13 @@
     const total = sum(plChargesFor(accId, ym), (c) => c.amount);
     const pay = plPayFor(accId, ym);
     el.disabled = true;
-    if (pay && pay.amount >= total) await softDelete("paylater_payments", "id", pay.id, nowIso(), "Ditandai belum dibayar");
+    if (pay && pay.paid_on && pay.amount >= total) await run(sb.from("paylater_payments").update({ paid_on: null }).eq("id", pay.id), "Ditandai belum dibayar");
     else if (pay) await run(sb.from("paylater_payments").update({ amount: total, paid_on: todayStr() }).eq("id", pay.id), "Ditandai dibayar");
     else await run(sb.from("paylater_payments").insert({ account_id: accId, month: `${ym}-01`, amount: total, paid_on: todayStr() }), "Ditandai dibayar");
     await refresh();
   }
+
+  const dueOf = (a, ym) => dueDateFor(ym, (plPayFor(a.id, ym) || {}).due_day || a.due_day);
 
   function openPayLater(a, ym) {
     const ch = plChargesFor(a.id, ym).sort((x, y) => x.charged_on.localeCompare(y.charged_on));
@@ -789,6 +792,12 @@
       <div class="serif" style="font-size:30px">${rp(total)}</div>
       <div class="muted" style="margin-bottom:14px">Total tagihan bulan ini · ${ch.length} transaksi · dijumlahkan otomatis</div>
       ${list}
+      <h4>Jatuh tempo bulan ini</h4>
+      <div class="row2" style="align-items:end">
+        <label class="field"><span>Tanggal penagihan (1–31)</span><input type="number" name="due" min="1" max="31" value="${Number(dueOf(a, ym).slice(8))}"></label>
+        <div class="field"><button type="button" class="btn sm" data-act="save-pl-due" data-acc="${a.id}" data-ym="${ym}" style="width:100%;padding:11px">Simpan tanggal</button></div>
+      </div>
+      <p class="hint">Jatuh tempo saat ini ${dateLabel(dueOf(a, ym))}. Berlaku hanya untuk bulan ini. Jika bulannya lebih pendek, bergeser ke hari terakhir.</p>
       <h4>Tambah transaksi</h4>
       <div class="row2">
         <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
@@ -821,6 +830,17 @@
   const plAccPayload = (f) => ({ name: f.name.trim(), due_day: Number(f.day), bill_offset: Number(f.offset) });
 
   Object.assign(actions, {
+    async "save-pl-due"(el) {
+      const a = S.plAccounts.find((x) => x.id === el.dataset.acc);
+      const ym = el.dataset.ym;
+      const day = Number($('[name="due"]', modal).value);
+      if (!(day >= 1 && day <= 31)) { toast("Tanggal harus 1–31", true); return; }
+      const pay = plPayFor(a.id, ym);
+      if (pay) await run(sb.from("paylater_payments").update({ due_day: day }).eq("id", pay.id), "Tanggal penagihan disimpan");
+      else await run(sb.from("paylater_payments").insert({ account_id: a.id, month: `${ym}-01`, amount: 0, paid_on: null, due_day: day }), "Tanggal penagihan disimpan");
+      await refresh();
+      openPayLater(a, ym);
+    },
     "open-pl"(el) { openPayLater(S.plAccounts.find((x) => x.id === el.dataset.id), el.dataset.ym); },
     "add-pl-acc"() {
       openModal("Tambah akun Pay Later", formPlAcc() + `<p class="hint">"Bulan berikutnya" artinya belanja di bulan ini baru ditagih bulan depan. Tiap transaksi tetap bisa dipindah bulan saat dicatat.</p>`, async (f) => {

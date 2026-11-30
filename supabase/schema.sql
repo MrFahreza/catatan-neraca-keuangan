@@ -119,6 +119,9 @@ create table if not exists public.paylater_payments (
   created_at timestamptz not null default now()
 );
 
+alter table public.paylater_payments alter column paid_on drop not null;
+alter table public.paylater_payments add column if not exists due_day int check (due_day between 1 and 31);
+
 alter table public.salary_receipts drop constraint if exists salary_receipts_period_id_month_key;
 alter table public.recurring_payments drop constraint if exists recurring_payments_expense_id_month_key;
 
