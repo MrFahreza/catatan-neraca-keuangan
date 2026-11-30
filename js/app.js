@@ -162,6 +162,30 @@
   const modal = $("#modal");
   let modalSubmit = null;
 
+  function uniqueCreditors() {
+    const seen = new Map();
+    S.debts.forEach((d) => { const k = d.creditor.trim().toLowerCase(); if (!seen.has(k)) seen.set(k, d.creditor.trim()); });
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }
+
+  function creditorField(selected = "") {
+    const names = uniqueCreditors();
+    if (!names.length) return `<label class="field"><span>Pemberi hutang</span><input name="creditor_new" required placeholder="mis. Kredit Pintar"></label>`;
+    const current = names.find((n) => n.toLowerCase() === selected.trim().toLowerCase());
+    return `<label class="field"><span>Pemberi hutang</span><select name="creditor_sel" required data-creditor>
+        <option value="" disabled ${current ? "" : "selected"}>Pilih pemberi hutang…</option>
+        ${names.map((n) => `<option value="${esc(n)}" ${n === current ? "selected" : ""}>${esc(n)}</option>`).join("")}
+        <option value="__new__">＋ Pemberi hutang baru…</option>
+      </select></label>
+      <label class="field" data-new-creditor hidden><span>Nama pemberi hutang baru</span><input name="creditor_new" placeholder="mis. Kredit Pintar"></label>`;
+  }
+
+  function resolveCreditor(f) {
+    const picked = f.creditor_sel && f.creditor_sel !== "__new__" ? f.creditor_sel : (f.creditor_new || "").trim();
+    if (!picked) { toast("Isi nama pemberi hutang", true); throw new Error("creditor"); }
+    return uniqueCreditors().find((n) => n.toLowerCase() === picked.toLowerCase()) || picked;
+  }
+
   function dayOptions(ym, selected) {
     const n = ym ? daysIn(ym) : 31;
     const sel = Number(selected) || 0;
@@ -188,6 +212,16 @@
     $$("select[data-month-field]", modal).forEach((sel) => {
       const monthInput = $(`[name="${sel.dataset.monthField}"]`, modal);
       if (monthInput) monthInput.addEventListener("change", () => { if (monthInput.value) sel.innerHTML = dayOptions(monthInput.value, sel.value); });
+    });
+    $$("select[data-creditor]", modal).forEach((sel) => {
+      const box = $("[data-new-creditor]", modal);
+      const input = $("input", box);
+      sel.addEventListener("change", () => {
+        const isNew = sel.value === "__new__";
+        box.hidden = !isNew;
+        input.required = isNew;
+        if (isNew) input.focus();
+      });
     });
     if (!modal.open) modal.showModal();
     const first = $("input, select", modal);
@@ -508,7 +542,7 @@
 
   function viewHutang() {
     const groups = {};
-    S.debts.forEach((d) => { (groups[d.creditor] ??= []).push(d); });
+    S.debts.forEach((d) => { (groups[d.creditor.trim().toLowerCase()] ??= []).push(d); });
     const names = Object.keys(groups).sort((a, b) => a.localeCompare(b));
     const outstanding = sum(S.inst.filter((i) => !i.paid_on), (i) => i.amount);
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Hutang</h2></div><div class="controls"><span class="muted">Sisa total <b class="serif out">${rp(outstanding)}</b></span><button class="btn primary" data-act="add-debt">+ Tambah hutang</button></div></div>
@@ -516,7 +550,7 @@
         const plans = groups[n].map((d) => ({ d, s: planStats(d.id) }));
         const total = sum(plans, (p) => p.s.total);
         const paid = sum(plans, (p) => p.s.paid);
-        return `<section class="creditor"><header><h3>${esc(n)}</h3><span class="muted">Sisa <b class="serif">${rp(total - paid)}</b> dari ${rp(total)}</span></header>
+        return `<section class="creditor"><header><h3>${esc(groups[n][0].creditor.trim())}</h3><span class="muted">Sisa <b class="serif">${rp(total - paid)}</b> dari ${rp(total)}</span></header>
           ${plans.map(({ d, s }) => `<div class="card plan">
             <div class="plan-top"><div><div class="t">${esc(d.title || "Cicilan")}</div>
               <div class="muted" style="font-size:13px">${s.count} cicilan${s.list[0] ? ` · mulai ${monthLabel(s.list[0].due_date.slice(0, 7))}` : ""}</div></div>
@@ -654,10 +688,8 @@
     },
 
     "add-debt"() {
-      const known = [...new Set(S.debts.map((d) => d.creditor))];
       openModal("Tambah hutang", `
-        <label class="field"><span>Pemberi hutang</span><input name="creditor" list="creditors" required placeholder="mis. Kredit Pintar">
-          <datalist id="creditors">${known.map((k) => `<option value="${esc(k)}">`).join("")}</datalist></label>
+        ${creditorField()}
         <label class="field"><span>Keterangan cicilan (opsional)</span><input name="title" placeholder="mis. Pinjaman motor"></label>
         <div class="row2">
           <label class="field"><span>Nominal per cicilan (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
@@ -670,7 +702,7 @@
         <p class="hint">Cicilan dibuat otomatis tiap bulan. Pilih "Akhir bulan" agar jatuh tempo selalu di hari terakhir tiap bulan (30, 31, atau 28/29).</p>`,
       async (f) => {
         const count = Number(f.count), day = dayValue(f.day), amount = money(f.amount);
-        const debt = await run(sb.from("debts").insert({ creditor: f.creditor.trim(), title: f.title.trim() || null }).select().single());
+        const debt = await run(sb.from("debts").insert({ creditor: resolveCreditor(f), title: f.title.trim() || null }).select().single());
         const rows = Array.from({ length: count }, (_, k) => ({ debt_id: debt.id, seq: k + 1, due_date: dueDateFor(addMonths(f.start, k), day), amount }));
         const { error } = await sb.from("installments").insert(rows);
         if (error) {
@@ -686,11 +718,11 @@
     "edit-debt"(el) {
       const d = S.debts.find((x) => x.id === el.dataset.id);
       openModal("Ubah hutang", `
-        <label class="field"><span>Pemberi hutang</span><input name="creditor" required value="${esc(d.creditor)}"></label>
+        ${creditorField(d.creditor)}
         <label class="field"><span>Keterangan</span><input name="title" value="${esc(d.title || "")}"></label>
         <button type="button" class="btn danger sm" data-act="del-debt" data-id="${d.id}">Hapus hutang beserta seluruh cicilan</button>`,
       async (f) => {
-        await run(sb.from("debts").update({ creditor: f.creditor.trim(), title: f.title.trim() || null }).eq("id", d.id), "Tersimpan");
+        await run(sb.from("debts").update({ creditor: resolveCreditor(f), title: f.title.trim() || null }).eq("id", d.id), "Tersimpan");
         await refresh();
       });
     },
