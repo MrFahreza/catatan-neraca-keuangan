@@ -1,0 +1,588 @@
+(() => {
+  const CFG = window.APP_CONFIG;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+  const configured = CFG && !CFG.SUPABASE_URL.includes("GANTI") && !CFG.SUPABASE_ANON_KEY.includes("GANTI");
+  const sb = configured ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
+
+  const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+  const CATEGORIES = ["Bonus", "Uang Dinas", "THR", "Pemberian", "Lainnya"];
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const curYM = () => todayStr().slice(0, 7);
+  const addMonths = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+  const daysIn = (ym) => { const [y, m] = ym.split("-").map(Number); return new Date(y, m, 0).getDate(); };
+  const dueDateFor = (ym, day) => `${ym}-${pad(Math.min(day, daysIn(ym)))}`;
+  const monthLabel = (ym) => { const [y, m] = ym.split("-").map(Number); return `${MONTHS[m - 1]} ${y}`; };
+  const shortMonth = (i) => MONTHS[i].slice(0, 3);
+  const dateLabel = (s) => { if (!s) return "-"; const [y, m, d] = s.split("-").map(Number); return `${d} ${MONTHS[m - 1].slice(0, 3)} ${y}`; };
+  const rp = (n) => (n < 0 ? "-" : "") + "Rp " + Math.abs(Math.round(n || 0)).toLocaleString("id-ID");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const sum = (arr, f) => arr.reduce((a, x) => a + (f(x) || 0), 0);
+
+  const S = {
+    tab: "dashboard",
+    mode: "month",
+    ym: curYM(),
+    year: Number(curYM().slice(0, 4)),
+    salary: [],
+    incomes: [],
+    debts: [],
+    inst: [],
+  };
+
+  const debtById = () => Object.fromEntries(S.debts.map((d) => [d.id, d]));
+  const isLate = (i) => !i.paid_on && i.due_date < todayStr();
+
+  function monthSummary(ym) {
+    const salary = sum(S.salary.filter((p) => p.start_month.slice(0, 7) <= ym && p.end_month.slice(0, 7) >= ym), (p) => p.amount);
+    const other = sum(S.incomes.filter((i) => i.received_on.startsWith(ym)), (i) => i.amount);
+    const bills = S.inst.filter((i) => i.due_date.startsWith(ym));
+    const bill = sum(bills, (i) => i.amount);
+    const paid = sum(bills.filter((i) => i.paid_on), (i) => i.amount);
+    const income = salary + other;
+    return { ym, salary, other, income, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: income - paid };
+  }
+
+  function yearSummary(y) {
+    const months = Array.from({ length: 12 }, (_, i) => monthSummary(`${y}-${pad(i + 1)}`));
+    const t = { income: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0 };
+    months.forEach((m) => { for (const k in t) t[k] += m[k]; });
+    t.net = t.income - t.bill;
+    t.cash = t.income - t.paid;
+    return { months, total: t };
+  }
+
+  function planStats(debtId) {
+    const list = S.inst.filter((i) => i.debt_id === debtId).sort((a, b) => a.seq - b.seq);
+    const paidN = list.filter((i) => i.paid_on).length;
+    return {
+      list,
+      count: list.length,
+      paidN,
+      total: sum(list, (i) => i.amount),
+      paid: sum(list.filter((i) => i.paid_on), (i) => i.amount),
+      done: list.length > 0 && paidN === list.length,
+    };
+  }
+
+  let toastTimer;
+  function toast(msg, isErr = false) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast show" + (isErr ? " err" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.className = "toast"), 2600);
+  }
+
+  async function run(promise, okMsg) {
+    const { data, error } = await promise;
+    if (error) { toast(error.message || "Terjadi kesalahan", true); throw error; }
+    if (okMsg) toast(okMsg);
+    return data;
+  }
+
+  async function loadAll() {
+    const [salary, incomes, debts, inst] = await Promise.all([
+      run(sb.from("salary_periods").select("*").order("start_month")),
+      run(sb.from("incomes").select("*").order("received_on", { ascending: false })),
+      run(sb.from("debts").select("*").order("created_at")),
+      run(sb.from("installments").select("*").order("due_date")),
+    ]);
+    Object.assign(S, { salary, incomes, debts, inst });
+  }
+
+  async function refresh() { await loadAll(); render(); }
+
+  const modal = $("#modal");
+  let modalSubmit = null;
+
+  function openModal(title, body, onSubmit, submitLabel = "Simpan") {
+    $("#modal-title").textContent = title;
+    $("#modal-body").innerHTML = body;
+    $("#modal-submit").textContent = submitLabel;
+    modalSubmit = onSubmit;
+    $$("[data-money]", modal).forEach((el) => {
+      const fmt = () => { const d = el.value.replace(/\D/g, ""); el.value = d ? Number(d).toLocaleString("id-ID") : ""; };
+      el.addEventListener("input", fmt);
+      fmt();
+    });
+    modal.showModal();
+    const first = $("input, select", modal);
+    if (first) first.focus();
+  }
+
+  const closeModal = () => modal.close();
+  $("#modal-close").addEventListener("click", closeModal);
+  $("#modal-cancel").addEventListener("click", closeModal);
+  $("#modal-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!modalSubmit) return;
+    const btn = $("#modal-submit");
+    btn.disabled = true;
+    try {
+      await modalSubmit(Object.fromEntries(new FormData(e.target)));
+      closeModal();
+    } catch (_) {
+      /* error already toasted */
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  const money = (v) => Number(String(v || "").replace(/\D/g, "")) || 0;
+
+  function periodBar(kind) {
+    if (kind === "year") {
+      return `<div class="period"><button data-act="prev" aria-label="Sebelumnya">‹</button><span class="label">${S.year}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
+    }
+    return `<div class="period"><button data-act="prev" aria-label="Sebelumnya">‹</button><span class="label">${monthLabel(S.ym)}</span><button data-act="next" aria-label="Berikutnya">›</button></div>`;
+  }
+
+  const checkBtn = (i) => `<button class="check ${i.paid_on ? "on" : ""}" data-act="toggle" data-id="${i.id}" aria-label="${i.paid_on ? "Tandai belum dibayar" : "Tandai sudah dibayar"}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
+
+  function statusPill(i) {
+    if (i.paid_on) return `<span class="pill in">Lunas ${dateLabel(i.paid_on)}</span>`;
+    if (isLate(i)) return `<span class="pill out">Terlambat</span>`;
+    return `<span class="pill warn">Belum dibayar</span>`;
+  }
+
+  function billRow(i, withEdit = true) {
+    const d = debtById()[i.debt_id] || {};
+    const st = planStats(i.debt_id);
+    return `<div class="item ${i.paid_on ? "done" : ""}">
+      ${checkBtn(i)}
+      <div class="grow">
+        <div class="t">${esc(d.creditor)}${d.title ? ` · ${esc(d.title)}` : ""}</div>
+        <div class="d">Cicilan ${i.seq}/${st.count} · jatuh tempo ${dateLabel(i.due_date)}${i.paid_on ? ` · dibayar ${dateLabel(i.paid_on)}` : ""}</div>
+      </div>
+      ${i.paid_on ? "" : isLate(i) ? `<span class="pill out">Terlambat</span>` : ""}
+      <div class="amt">${rp(i.amount)}</div>
+      ${withEdit ? `<button class="icon-btn" data-act="edit-inst" data-id="${i.id}" aria-label="Ubah">⋯</button>` : ""}
+    </div>`;
+  }
+
+  function chartHtml(months, selIndex) {
+    const max = Math.max(1, ...months.map((m) => Math.max(m.income, m.bill)));
+    return `<div class="chart">${months.map((m, i) => `
+      <div class="col ${i === selIndex ? "sel" : ""}" title="${MONTHS[i]}: pemasukan ${rp(m.income)} · tagihan ${rp(m.bill)}">
+        <div class="bars">
+          <div class="bar i" style="height:${(m.income / max) * 100}%"></div>
+          <div class="bar o" style="height:${(m.bill / max) * 100}%"></div>
+        </div>
+        <div class="m">${shortMonth(i)}</div>
+      </div>`).join("")}</div>
+      <div class="legend"><span><i class="dot in"></i> Pemasukan</span><span><i class="dot out"></i> Tagihan</span></div>`;
+  }
+
+  function statCards(t, labels = {}) {
+    return `<div class="grid cols4">
+      <div class="card stat"><div class="k"><i class="dot in"></i>Pemasukan</div><div class="v">${rp(t.income)}</div><div class="s">Gaji ${rp(t.salary)} · Lain ${rp(t.other)}</div></div>
+      <div class="card stat"><div class="k"><i class="dot gold"></i>Total tagihan</div><div class="v">${rp(t.bill)}</div><div class="s">${labels.billNote || ""}</div></div>
+      <div class="card stat"><div class="k"><i class="dot in"></i>Sudah dibayar</div><div class="v in">${rp(t.paid)}</div><div class="s">Kas tersisa ${rp(t.cash)}</div></div>
+      <div class="card stat"><div class="k"><i class="dot out"></i>Belum dibayar</div><div class="v out">${rp(t.unpaid)}</div><div class="s">${labels.unpaidNote || ""}</div></div>
+    </div>`;
+  }
+
+  function heroHtml(t, title) {
+    return `<div class="hero">
+      <small>${title}</small>
+      <div class="big ${t.net < 0 ? "neg" : ""}">${rp(t.net)}</div>
+      <div class="sub">${t.net >= 0 ? "Surplus" : "Defisit"} setelah seluruh tagihan · ${rp(t.income)} pemasukan − ${rp(t.bill)} tagihan</div>
+    </div>`;
+  }
+
+  function viewDashboard() {
+    const outstanding = sum(S.inst.filter((i) => !i.paid_on), (i) => i.amount);
+    const activePlans = S.debts.filter((d) => !planStats(d.id).done).length;
+    const ys = yearSummary(S.mode === "year" ? S.year : Number(S.ym.slice(0, 4)));
+    const selIdx = S.mode === "year" ? -1 : Number(S.ym.slice(5)) - 1;
+
+    const head = `<div class="page-head"><h2>Dashboard</h2><div class="controls">
+      <div class="seg"><button data-act="mode" data-v="month" class="${S.mode === "month" ? "active" : ""}">Bulan</button><button data-act="mode" data-v="year" class="${S.mode === "year" ? "active" : ""}">Tahun</button></div>
+      ${periodBar(S.mode === "year" ? "year" : "month")}
+    </div></div>`;
+
+    if (S.mode === "month") {
+      const m = monthSummary(S.ym);
+      const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
+      const unpaidN = bills.filter((b) => !b.paid_on).length;
+      return head + heroHtml(m, `Neraca ${monthLabel(S.ym)}`) +
+        statCards(m, { billNote: `${bills.length} tagihan`, unpaidNote: `${unpaidN} belum dibayar` }) +
+        `<div class="grid main" style="margin-top:14px">
+          <div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>
+          <div class="grid">
+            <div class="card"><h3>Setahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
+            <div class="card stat"><div class="k"><i class="dot out"></i>Total sisa hutang</div><div class="v">${rp(outstanding)}</div><div class="s">${activePlans} cicilan aktif · seluruh periode</div></div>
+          </div>
+        </div>`;
+    }
+
+    const t = ys.total;
+    const byCreditor = {};
+    S.inst.filter((i) => i.due_date.startsWith(String(S.year))).forEach((i) => {
+      const c = (debtById()[i.debt_id] || {}).creditor || "-";
+      byCreditor[c] ??= { bill: 0, paid: 0 };
+      byCreditor[c].bill += i.amount;
+      if (i.paid_on) byCreditor[c].paid += i.amount;
+    });
+    const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
+    const maxC = Math.max(1, ...rows.map((r) => r[1].bill));
+    return head + heroHtml(t, `Neraca tahun ${S.year}`) +
+      statCards(t, { billNote: "Seluruh bulan", unpaidNote: `Sisa hutang total ${rp(outstanding)}` }) +
+      `<div class="grid main" style="margin-top:14px">
+        <div class="card"><h3>Pemasukan vs tagihan</h3>${chartHtml(ys.months, -1)}</div>
+        <div class="card"><h3>Per pemberi hutang</h3>${rows.length ? `<div class="list">${rows.map(([name, v]) => `
+          <div class="item"><div class="grow"><div class="t">${esc(name)}</div>
+            <div class="progress" style="margin-top:6px"><i style="width:${(v.bill / maxC) * 100}%;background:var(--out)"></i></div>
+            <div class="d">Dibayar ${rp(v.paid)}</div></div><div class="amt">${rp(v.bill)}</div></div>`).join("")}</div>` : `<div class="empty">Belum ada tagihan di tahun ini.</div>`}</div>
+      </div>`;
+  }
+
+  function viewNeraca() {
+    const m = monthSummary(S.ym);
+    const salaryRows = S.salary.filter((p) => p.start_month.slice(0, 7) <= S.ym && p.end_month.slice(0, 7) >= S.ym);
+    const incomes = S.incomes.filter((i) => i.received_on.startsWith(S.ym));
+    const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
+    const y = Number(S.ym.slice(0, 4));
+    const ys = yearSummary(y);
+    let run = 0;
+    const body = ys.months.map((x, i) => {
+      run += x.cash;
+      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[i]}</td><td>${rp(x.income)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.unpaid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td>${rp(run)}</td></tr>`;
+    }).join("");
+    const t = ys.total;
+
+    return `<div class="page-head"><h2>Neraca</h2>${periodBar("month")}</div>
+      <div class="ledger">
+        <div class="card"><h3>Pemasukan</h3><div class="list">
+          ${salaryRows.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.label)}</div><div class="d">Gaji bulanan</div></div><div class="amt in">${rp(p.amount)}</div></div>`).join("")}
+          ${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div></div>`).join("")}
+          ${!salaryRows.length && !incomes.length ? `<div class="empty">Belum ada pemasukan.</div>` : ""}
+        </div><div class="total"><span>Total pemasukan</span><span class="serif in">${rp(m.income)}</span></div></div>
+        <div class="card"><h3>Kewajiban</h3><div class="list">
+          ${bills.map((b) => billRow(b, false)).join("") || `<div class="empty">Tidak ada tagihan.</div>`}
+        </div><div class="total"><span>Total tagihan</span><span class="serif out">${rp(m.bill)}</span></div></div>
+      </div>
+      <div class="card" style="margin-top:14px"><div class="balance">
+        <div><div class="muted" style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Neraca ${monthLabel(S.ym)}</div>
+          <div class="serif ${m.net < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.net)}</div>
+          <div class="muted" style="font-size:13px">Pemasukan − seluruh tagihan</div></div>
+        <div style="text-align:right"><div class="muted" style="font-size:13px">Kas saat ini (pemasukan − yang sudah dibayar)</div><div class="serif" style="font-size:22px">${rp(m.cash)}</div></div>
+      </div></div>
+      <div class="card" style="margin-top:14px"><h3>Rekap tahun ${y}</h3><div class="tbl-wrap"><table>
+        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Tagihan</th><th>Dibayar</th><th>Belum</th><th>Neraca</th><th>Kas kumulatif</th></tr></thead>
+        <tbody>${body}</tbody>
+        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.unpaid)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td></tr></tfoot>
+      </table></div></div>`;
+  }
+
+  function viewTagihan() {
+    const m = monthSummary(S.ym);
+    const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
+    const paid = bills.filter((b) => b.paid_on);
+    const unpaid = bills.filter((b) => !b.paid_on);
+    const group = (title, arr, cls) => `<div class="card" style="margin-bottom:14px"><h3>${title} <span class="pill ${cls}">${arr.length}</span></h3>${arr.length ? `<div class="list">${arr.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada.</div>`}</div>`;
+    return `<div class="page-head"><h2>Rekap tagihan</h2>${periodBar("month")}</div>
+      <div class="grid cols4" style="margin-bottom:14px">
+        <div class="card stat"><div class="k"><i class="dot gold"></i>Total tagihan</div><div class="v">${rp(m.bill)}</div><div class="s">${bills.length} tagihan</div></div>
+        <div class="card stat"><div class="k"><i class="dot in"></i>Sudah dibayar</div><div class="v in">${rp(m.paid)}</div><div class="s">${paid.length} tagihan</div></div>
+        <div class="card stat"><div class="k"><i class="dot out"></i>Belum dibayar</div><div class="v out">${rp(m.unpaid)}</div><div class="s">${unpaid.length} tagihan</div></div>
+        <div class="card stat"><div class="k"><i class="dot"></i>Neraca bulan</div><div class="v ${m.net < 0 ? "out" : "in"}">${rp(m.net)}</div><div class="s">Pemasukan ${rp(m.income)}</div></div>
+      </div>
+      ${group("Belum dibayar", unpaid, "warn")}
+      ${group("Sudah dibayar", paid, "in")}`;
+  }
+
+  function viewPemasukan() {
+    const incomes = S.incomes.filter((i) => i.received_on.startsWith(S.ym));
+    const salary = [...S.salary].sort((a, b) => b.start_month.localeCompare(a.start_month));
+    const m = monthSummary(S.ym);
+    return `<div class="page-head"><h2>Pemasukan</h2>${periodBar("month")}</div>
+      <div class="grid main">
+        <div class="card"><h3>Pemasukan lain · ${monthLabel(S.ym)}</h3>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button></div>
+          ${incomes.length ? `<div class="list">${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div><button class="icon-btn" data-act="edit-income" data-id="${i.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada pemasukan lain di bulan ini.</div>`}
+          <div class="balance"><span class="muted">Total bulan ini (gaji + lain)</span><span class="serif in" style="font-size:20px">${rp(m.income)}</span></div>
+        </div>
+        <div class="card"><h3>Gaji per periode</h3>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-salary">+ Atur periode gaji</button></div>
+          ${salary.length ? `<div class="list">${salary.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.label)}</div><div class="d">${monthLabel(p.start_month.slice(0, 7))} – ${monthLabel(p.end_month.slice(0, 7))}</div></div><div class="amt">${rp(p.amount)}</div><button class="icon-btn" data-act="edit-salary" data-id="${p.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada periode gaji.</div>`}
+        </div>
+      </div>`;
+  }
+
+  function viewHutang() {
+    const groups = {};
+    S.debts.forEach((d) => { (groups[d.creditor] ??= []).push(d); });
+    const names = Object.keys(groups).sort((a, b) => a.localeCompare(b));
+    const outstanding = sum(S.inst.filter((i) => !i.paid_on), (i) => i.amount);
+    return `<div class="page-head"><h2>Hutang</h2><div class="controls"><span class="muted">Sisa total <b class="serif out">${rp(outstanding)}</b></span><button class="btn primary" data-act="add-debt">+ Tambah hutang</button></div></div>
+      ${names.length ? names.map((n) => {
+        const plans = groups[n].map((d) => ({ d, s: planStats(d.id) }));
+        const total = sum(plans, (p) => p.s.total);
+        const paid = sum(plans, (p) => p.s.paid);
+        return `<section class="creditor"><header><h3>${esc(n)}</h3><span class="muted">Sisa <b class="serif">${rp(total - paid)}</b> dari ${rp(total)}</span></header>
+          ${plans.map(({ d, s }) => `<div class="card plan">
+            <div class="plan-top"><div><div class="t">${esc(d.title || "Cicilan")}</div>
+              <div class="muted" style="font-size:13px">${s.count} cicilan${s.list[0] ? ` · mulai ${monthLabel(s.list[0].due_date.slice(0, 7))}` : ""}</div></div>
+              <div>${s.done ? `<span class="pill in">LUNAS</span>` : `<span class="pill warn">${s.paidN}/${s.count} dibayar</span>`}
+              <button class="icon-btn" data-act="edit-debt" data-id="${d.id}" aria-label="Ubah">⋯</button></div></div>
+            <div class="plan-meta"><div>Total<b>${rp(s.total)}</b></div><div>Dibayar<b class="in">${rp(s.paid)}</b></div><div>Sisa<b class="out">${rp(s.total - s.paid)}</b></div></div>
+            <div class="progress"><i style="width:${s.count ? (s.paidN / s.count) * 100 : 0}%"></i></div>
+            <details class="plan-list" data-id="${d.id}"><summary>Daftar cicilan</summary><div class="list">${s.list.map((i) => `<div class="item ${i.paid_on ? "done" : ""}">${checkBtn(i)}
+              <div class="grow"><div class="t">Cicilan ${i.seq}/${s.count}</div><div class="d">${monthLabel(i.due_date.slice(0, 7))} · jatuh tempo ${dateLabel(i.due_date)}${i.paid_on ? ` · dibayar ${dateLabel(i.paid_on)}` : ""}</div></div>
+              ${!i.paid_on && isLate(i) ? `<span class="pill out">Terlambat</span>` : ""}
+              <div class="amt">${rp(i.amount)}</div><button class="icon-btn" data-act="edit-inst" data-id="${i.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div></details>
+          </div>`).join("")}</section>`;
+      }).join("") : `<div class="card"><div class="empty">Belum ada hutang tercatat. Tambahkan hutang pertama Anda.</div></div>`}`;
+  }
+
+  function render() {
+    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === S.tab));
+    const views = { dashboard: viewDashboard, neraca: viewNeraca, tagihan: viewTagihan, pemasukan: viewPemasukan, hutang: viewHutang };
+    const v = $("#view");
+    const openIds = $$("details[open]", v).map((d) => d.dataset.id);
+    v.innerHTML = views[S.tab]();
+    v.style.animation = "none";
+    void v.offsetWidth;
+    v.style.animation = "";
+    $$("details.plan-list", v).forEach((d) => { if (openIds.includes(d.dataset.id)) d.open = true; });
+  }
+
+  function formSalary(p = {}) {
+    return `<label class="field"><span>Keterangan</span><input name="label" required value="${esc(p.label || "Gaji")}"></label>
+      <div class="row2">
+        <label class="field"><span>Dari bulan</span><input type="month" name="start" required value="${p.start_month ? p.start_month.slice(0, 7) : S.ym}"></label>
+        <label class="field"><span>Sampai bulan</span><input type="month" name="end" required value="${p.end_month ? p.end_month.slice(0, 7) : addMonths(S.ym, 11)}"></label>
+      </div>
+      <label class="field"><span>Nominal per bulan (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${p.amount ?? ""}"></label>`;
+  }
+
+  function salaryPayload(f) {
+    if (f.end < f.start) { toast("Bulan akhir harus setelah bulan awal", true); throw new Error("range"); }
+    return { label: f.label.trim(), start_month: `${f.start}-01`, end_month: `${f.end}-01`, amount: money(f.amount) };
+  }
+
+  function formIncome(i = {}) {
+    return `<label class="field"><span>Kategori</span><select name="category">${CATEGORIES.map((c) => `<option ${i.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <div class="row2">
+        <label class="field"><span>Tanggal terima</span><input type="date" name="date" required value="${i.received_on || (S.ym === curYM() ? todayStr() : `${S.ym}-01`)}"></label>
+        <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${i.amount ?? ""}"></label>
+      </div>
+      <label class="field"><span>Catatan (opsional)</span><input name="note" value="${esc(i.note || "")}"></label>`;
+  }
+
+  const confirmDelete = (what) => confirm(`Hapus ${what}? Tindakan ini tidak bisa dibatalkan.`);
+
+  const actions = {
+    prev() { step(-1); },
+    next() { step(1); },
+    mode(el) { S.mode = el.dataset.v; render(); },
+
+    async toggle(el) {
+      const i = S.inst.find((x) => x.id === el.dataset.id);
+      if (!i) return;
+      const prev = i.paid_on;
+      i.paid_on = prev ? null : todayStr();
+      render();
+      const { error } = await sb.from("installments").update({ paid_on: i.paid_on }).eq("id", i.id);
+      if (error) { i.paid_on = prev; render(); toast(error.message, true); }
+    },
+
+    "add-salary"() {
+      openModal("Atur periode gaji", formSalary(), async (f) => {
+        await run(sb.from("salary_periods").insert(salaryPayload(f)), "Periode gaji ditambahkan");
+        await refresh();
+      });
+    },
+    "edit-salary"(el) {
+      const p = S.salary.find((x) => x.id === el.dataset.id);
+      openModal("Ubah periode gaji", formSalary(p) + `<button type="button" class="btn danger sm" data-act="del-salary" data-id="${p.id}">Hapus periode ini</button>`, async (f) => {
+        await run(sb.from("salary_periods").update(salaryPayload(f)).eq("id", p.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-salary"(el) {
+      if (!confirmDelete("periode gaji ini")) return;
+      await run(sb.from("salary_periods").delete().eq("id", el.dataset.id), "Dihapus");
+      closeModal();
+      await refresh();
+    },
+
+    "add-income"() {
+      openModal("Tambah pemasukan", formIncome(), async (f) => {
+        await run(sb.from("incomes").insert({ category: f.category, received_on: f.date, amount: money(f.amount), note: f.note.trim() || null }), "Pemasukan ditambahkan");
+        await refresh();
+      });
+    },
+    "edit-income"(el) {
+      const i = S.incomes.find((x) => x.id === el.dataset.id);
+      openModal("Ubah pemasukan", formIncome(i) + `<button type="button" class="btn danger sm" data-act="del-income" data-id="${i.id}">Hapus pemasukan ini</button>`, async (f) => {
+        await run(sb.from("incomes").update({ category: f.category, received_on: f.date, amount: money(f.amount), note: f.note.trim() || null }).eq("id", i.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-income"(el) {
+      if (!confirmDelete("pemasukan ini")) return;
+      await run(sb.from("incomes").delete().eq("id", el.dataset.id), "Dihapus");
+      closeModal();
+      await refresh();
+    },
+
+    "add-debt"() {
+      const known = [...new Set(S.debts.map((d) => d.creditor))];
+      openModal("Tambah hutang", `
+        <label class="field"><span>Pemberi hutang</span><input name="creditor" list="creditors" required placeholder="mis. Kredit Pintar">
+          <datalist id="creditors">${known.map((k) => `<option value="${esc(k)}">`).join("")}</datalist></label>
+        <label class="field"><span>Keterangan cicilan (opsional)</span><input name="title" placeholder="mis. Pinjaman motor"></label>
+        <div class="row2">
+          <label class="field"><span>Nominal per cicilan (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
+          <label class="field"><span>Jumlah cicilan (kali)</span><input type="number" name="count" min="1" max="120" required value="6"></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${S.ym}"></label>
+          <label class="field"><span>Tanggal jatuh tempo</span><input type="number" name="day" min="1" max="31" required value="25"></label>
+        </div>
+        <p class="hint">Cicilan dibuat otomatis tiap bulan. Nominal dan tanggal tiap cicilan tetap bisa diubah satu per satu.</p>`,
+      async (f) => {
+        const count = Number(f.count), day = Number(f.day), amount = money(f.amount);
+        const debt = await run(sb.from("debts").insert({ creditor: f.creditor.trim(), title: f.title.trim() || null }).select().single());
+        const rows = Array.from({ length: count }, (_, k) => ({ debt_id: debt.id, seq: k + 1, due_date: dueDateFor(addMonths(f.start, k), day), amount }));
+        const { error } = await sb.from("installments").insert(rows);
+        if (error) {
+          await sb.from("debts").delete().eq("id", debt.id);
+          toast(error.message, true);
+          throw error;
+        }
+        toast(`${count} cicilan dibuat`);
+        S.ym = f.start;
+        await refresh();
+      });
+    },
+    "edit-debt"(el) {
+      const d = S.debts.find((x) => x.id === el.dataset.id);
+      openModal("Ubah hutang", `
+        <label class="field"><span>Pemberi hutang</span><input name="creditor" required value="${esc(d.creditor)}"></label>
+        <label class="field"><span>Keterangan</span><input name="title" value="${esc(d.title || "")}"></label>
+        <button type="button" class="btn danger sm" data-act="del-debt" data-id="${d.id}">Hapus hutang beserta seluruh cicilan</button>`,
+      async (f) => {
+        await run(sb.from("debts").update({ creditor: f.creditor.trim(), title: f.title.trim() || null }).eq("id", d.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-debt"(el) {
+      if (!confirmDelete("hutang ini beserta seluruh cicilannya")) return;
+      await run(sb.from("debts").delete().eq("id", el.dataset.id), "Dihapus");
+      closeModal();
+      await refresh();
+    },
+
+    "edit-inst"(el) {
+      const i = S.inst.find((x) => x.id === el.dataset.id);
+      const d = debtById()[i.debt_id];
+      openModal(`${d.creditor} · cicilan ${i.seq}`, `
+        <div class="row2">
+          <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${i.amount}"></label>
+          <label class="field"><span>Jatuh tempo</span><input type="date" name="due" required value="${i.due_date}"></label>
+        </div>
+        <label class="field"><span>Tanggal dibayar</span><input type="date" name="paid" value="${i.paid_on || ""}"></label>
+        <p class="hint">Kosongkan tanggal dibayar jika belum dibayar.</p>`,
+      async (f) => {
+        await run(sb.from("installments").update({ amount: money(f.amount), due_date: f.due, paid_on: f.paid || null }).eq("id", i.id), "Tersimpan");
+        await refresh();
+      });
+    },
+  };
+
+  function step(dir) {
+    if (S.tab === "dashboard" && S.mode === "year") S.year += dir;
+    else S.ym = addMonths(S.ym, dir);
+    render();
+  }
+
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-act]");
+    if (!el || !actions[el.dataset.act]) return;
+    actions[el.dataset.act](el);
+  });
+
+  $("#tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-tab]");
+    if (!b) return;
+    S.tab = b.dataset.tab;
+    render();
+    window.scrollTo({ top: 0 });
+  });
+
+  const gateMsg = (t, ok = false) => { const m = $("#gate-msg"); m.textContent = t; m.className = "gate-msg" + (ok ? " ok" : ""); };
+
+  function showGate(mode = "login") {
+    $("#app").hidden = true;
+    $("#gate").hidden = false;
+    $("#gate-form").hidden = mode !== "login";
+    $("#reset-form").hidden = mode !== "reset";
+    gateMsg("");
+    $(mode === "reset" ? "#reset-input" : "#gate-input").focus();
+  }
+
+  async function showApp() {
+    $("#gate").hidden = true;
+    $("#app").hidden = false;
+    try { await loadAll(); } catch (_) { /* toasted */ }
+    render();
+  }
+
+  $("#gate-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button[type=submit]");
+    btn.disabled = true;
+    gateMsg("Memeriksa…", true);
+    const { error } = await sb.auth.signInWithPassword({ email: CFG.OWNER_EMAIL, password: $("#gate-input").value });
+    btn.disabled = false;
+    if (error) { gateMsg("Kata kunci salah."); $("#gate-input").select(); return; }
+    $("#gate-input").value = "";
+    showApp();
+  });
+
+  $("#gate-forgot").addEventListener("click", async () => {
+    gateMsg("Mengirim tautan pemulihan…", true);
+    const { error } = await sb.auth.resetPasswordForEmail(CFG.OWNER_EMAIL, { redirectTo: location.origin + location.pathname });
+    if (error) gateMsg(error.message);
+    else gateMsg("Tautan pemulihan dikirim ke email terdaftar. Buka tautan itu dari email Anda.", true);
+  });
+
+  $("#reset-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.updateUser({ password: $("#reset-input").value });
+    if (error) { gateMsg(error.message); return; }
+    history.replaceState(null, "", location.pathname);
+    $("#reset-input").value = "";
+    showApp();
+  });
+
+  $("#logout").addEventListener("click", async () => {
+    await sb.auth.signOut();
+    Object.assign(S, { salary: [], incomes: [], debts: [], inst: [] });
+    showGate();
+  });
+
+  async function boot() {
+    if (!configured) {
+      showGate();
+      gateMsg("Isi SUPABASE_URL dan SUPABASE_ANON_KEY di js/config.js terlebih dahulu.");
+      return;
+    }
+    const isRecovery = location.hash.includes("type=recovery");
+    sb.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") showGate("reset");
+    });
+    if (isRecovery) { showGate("reset"); return; }
+    const { data } = await sb.auth.getSession();
+    if (data.session) showApp(); else showGate();
+  }
+
+  boot();
+})();

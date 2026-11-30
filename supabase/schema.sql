@@ -1,0 +1,64 @@
+create extension if not exists pgcrypto;
+
+create or replace function public.is_owner()
+returns boolean
+language sql
+stable
+as $$
+  select lower(coalesce(auth.jwt() ->> 'email', '')) = 'azerhafikzir@gmail.com'
+$$;
+
+create table if not exists public.salary_periods (
+  id uuid primary key default gen_random_uuid(),
+  label text not null default 'Gaji',
+  start_month date not null,
+  end_month date not null,
+  amount bigint not null check (amount >= 0),
+  created_at timestamptz not null default now(),
+  check (end_month >= start_month)
+);
+
+create table if not exists public.incomes (
+  id uuid primary key default gen_random_uuid(),
+  received_on date not null,
+  category text not null,
+  amount bigint not null check (amount >= 0),
+  note text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.debts (
+  id uuid primary key default gen_random_uuid(),
+  creditor text not null,
+  title text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.installments (
+  id uuid primary key default gen_random_uuid(),
+  debt_id uuid not null references public.debts(id) on delete cascade,
+  seq int not null check (seq >= 1),
+  due_date date not null,
+  amount bigint not null check (amount >= 0),
+  paid_on date,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists installments_due_idx on public.installments (due_date);
+create index if not exists installments_debt_idx on public.installments (debt_id);
+create index if not exists incomes_date_idx on public.incomes (received_on);
+
+alter table public.salary_periods enable row level security;
+alter table public.incomes enable row level security;
+alter table public.debts enable row level security;
+alter table public.installments enable row level security;
+
+drop policy if exists owner_all on public.salary_periods;
+drop policy if exists owner_all on public.incomes;
+drop policy if exists owner_all on public.debts;
+drop policy if exists owner_all on public.installments;
+
+create policy owner_all on public.salary_periods for all to authenticated using (public.is_owner()) with check (public.is_owner());
+create policy owner_all on public.incomes for all to authenticated using (public.is_owner()) with check (public.is_owner());
+create policy owner_all on public.debts for all to authenticated using (public.is_owner()) with check (public.is_owner());
+create policy owner_all on public.installments for all to authenticated using (public.is_owner()) with check (public.is_owner());
