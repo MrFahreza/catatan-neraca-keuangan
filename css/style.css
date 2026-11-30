@@ -93,6 +93,14 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   transition: border-color .15s, box-shadow .15s;
 }
 .field input:focus, .field select:focus { border-color: var(--in); box-shadow: 0 0 0 3px color-mix(in srgb, var(--in) 20%, transparent); }
+.field > .pw { display: block; position: relative; margin: 0; font-size: inherit; letter-spacing: 0; text-transform: none; font-weight: 400; color: inherit; }
+.pw input { padding-right: 46px; }
+.eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border: 0; background: none; border-radius: 10px; color: var(--muted); display: grid; place-items: center; padding: 0; }
+.eye:hover { color: var(--ink); background: rgba(127, 127, 110, .12); }
+.eye svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.eye .off { display: none; }
+.eye[aria-pressed="true"] .on { display: none; }
+.eye[aria-pressed="true"] .off { display: block; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 .gate { min-height: 100vh; display: grid; place-items: center; padding: 20px; }

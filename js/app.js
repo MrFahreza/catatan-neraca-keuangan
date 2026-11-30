@@ -517,6 +517,17 @@
     window.scrollTo({ top: 0 });
   });
 
+  $$("[data-eye]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const input = btn.parentElement.querySelector("input");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.setAttribute("aria-pressed", String(show));
+      btn.setAttribute("aria-label", show ? "Sembunyikan kata kunci" : "Tampilkan kata kunci");
+      input.focus();
+    });
+  });
+
   const gateMsg = (t, ok = false) => { const m = $("#gate-msg"); m.textContent = t; m.className = "gate-msg" + (ok ? " ok" : ""); };
 
   function showGate(mode = "login") {
