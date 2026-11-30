@@ -76,3 +76,31 @@ create table if not exists public.salary_receipts (
 alter table public.salary_receipts enable row level security;
 drop policy if exists owner_all on public.salary_receipts;
 create policy owner_all on public.salary_receipts for all to authenticated using (public.is_owner()) with check (public.is_owner());
+
+create table if not exists public.recurring_expenses (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  amount bigint not null check (amount >= 0),
+  due_day int not null check (due_day between 1 and 31),
+  start_month date not null,
+  end_month date,
+  created_at timestamptz not null default now(),
+  check (end_month is null or end_month >= start_month)
+);
+
+create table if not exists public.recurring_payments (
+  id uuid primary key default gen_random_uuid(),
+  expense_id uuid not null references public.recurring_expenses(id) on delete cascade,
+  month date not null,
+  amount bigint not null check (amount >= 0),
+  paid_on date,
+  created_at timestamptz not null default now(),
+  unique (expense_id, month)
+);
+
+alter table public.recurring_expenses enable row level security;
+alter table public.recurring_payments enable row level security;
+drop policy if exists owner_all on public.recurring_expenses;
+drop policy if exists owner_all on public.recurring_payments;
+create policy owner_all on public.recurring_expenses for all to authenticated using (public.is_owner()) with check (public.is_owner());
+create policy owner_all on public.recurring_payments for all to authenticated using (public.is_owner()) with check (public.is_owner());
