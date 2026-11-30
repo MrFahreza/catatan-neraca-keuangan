@@ -106,6 +106,38 @@
     return { months, total: t };
   }
 
+  function balanceNow() {
+    const months = [
+      curYM(),
+      ...S.inst.map((i) => i.due_date), ...S.receipts.map((r) => r.month), ...S.incomes.map((i) => i.received_on),
+      ...S.expenses.map((e) => e.spent_on), ...S.plCharges.map((c) => c.bill_month), ...S.recPayments.map((p) => p.month),
+    ].map((d) => d.slice(0, 7));
+    const end = months.reduce((a, b) => (a > b ? a : b));
+    const t = { received: 0, billsPaid: 0, spent: 0 };
+    for (let ym = MIN_YM; ym <= end; ym = addMonths(ym, 1)) {
+      const m = monthSummary(ym);
+      t.received += m.incomeReceived;
+      t.billsPaid += m.paid;
+      t.spent += m.spent;
+    }
+    t.balance = t.received - t.billsPaid - t.spent;
+    return t;
+  }
+
+  function balanceStrip() {
+    const b = balanceNow();
+    return `<div class="balance-strip">
+      <div class="bs-main"><small>Sisa saldo saat ini</small><div class="serif big ${b.balance < 0 ? "out" : ""}">${rp(b.balance)}</div><div class="muted">Akumulasi sejak ${monthLabel(MIN_YM)} · hanya yang sudah diterima dan sudah dibayar</div></div>
+      <div class="bs-parts">
+        <div><small>Pemasukan diterima</small><b class="in">${rp(b.received)}</b></div>
+        <span class="op">−</span>
+        <div><small>Tagihan dibayar</small><b class="out">${rp(b.billsPaid)}</b></div>
+        <span class="op">−</span>
+        <div><small>Pengeluaran lain</small><b class="out">${rp(b.spent)}</b></div>
+      </div>
+    </div>`;
+  }
+
   function planStats(debtId) {
     const list = S.inst.filter((i) => i.debt_id === debtId).sort((a, b) => a.seq - b.seq);
     const paidN = list.filter((i) => i.paid_on).length;
@@ -352,13 +384,14 @@
       ${periodBar(S.mode === "year" ? "year" : "month")}
     </div></div>`;
 
+    const strip = balanceStrip();
     if (S.mode === "month") {
       const m = monthSummary(S.ym);
       const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
       const unpaidN = bills.filter((b) => !b.paid_on).length;
       const expCard = `<div class="card"><h3>Pengeluaran lain</h3>${m.exps.length ? `<div class="list">${[...m.exps].sort((a, b) => b.spent_on.localeCompare(a.spent_on)).slice(0, 5).map((e) => expRow(e, false)).join("")}</div>
         <div class="balance"><span class="muted">${m.exps.length} transaksi</span><span class="serif out" style="font-size:18px">${rp(m.spent)}</span></div>` : `<div class="empty">Belum ada pengeluaran lain bulan ini.</div>`}</div>`;
-      return head + heroHtml(m, `Realisasi · ${monthLabel(S.ym)}`) +
+      return head + strip + heroHtml(m, `Realisasi · ${monthLabel(S.ym)}`) +
         statCards(m, { billNote: `${bills.length} tagihan`, unpaidNote: `${unpaidN} belum dibayar` }) +
         `<div class="grid main" style="margin-top:14px">
           <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>${expCard}</div>
@@ -379,7 +412,7 @@
     if (t.spent) byCreditor["Pengeluaran lain"] = { bill: t.spent, paid: t.spent };
     const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
     const maxC = Math.max(1, ...rows.map((r) => r[1].bill));
-    return head + heroHtml(t, `Realisasi · tahun ${S.year}`) +
+    return head + strip + heroHtml(t, `Realisasi · tahun ${S.year}`) +
       statCards(t, { billNote: "Seluruh bulan", unpaidNote: `Sisa hutang total ${rp(outstanding)}` }) +
       `<div class="grid main" style="margin-top:14px">
         <div class="card"><h3>Pemasukan vs tagihan</h3>${chartHtml(ys.months, -1)}</div>
