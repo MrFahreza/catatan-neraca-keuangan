@@ -62,3 +62,17 @@ create policy owner_all on public.salary_periods for all to authenticated using 
 create policy owner_all on public.incomes for all to authenticated using (public.is_owner()) with check (public.is_owner());
 create policy owner_all on public.debts for all to authenticated using (public.is_owner()) with check (public.is_owner());
 create policy owner_all on public.installments for all to authenticated using (public.is_owner()) with check (public.is_owner());
+
+create table if not exists public.salary_receipts (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid not null references public.salary_periods(id) on delete cascade,
+  month date not null,
+  received_on date not null,
+  amount bigint not null check (amount >= 0),
+  created_at timestamptz not null default now(),
+  unique (period_id, month)
+);
+
+alter table public.salary_receipts enable row level security;
+drop policy if exists owner_all on public.salary_receipts;
+create policy owner_all on public.salary_receipts for all to authenticated using (public.is_owner()) with check (public.is_owner());

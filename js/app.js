@@ -29,30 +29,39 @@
     ym: curYM() < MIN_YM ? MIN_YM : curYM(),
     year: Number(curYM().slice(0, 4)),
     salary: [],
+    receipts: [],
     incomes: [],
     debts: [],
     inst: [],
   };
 
+  const receiptFor = (periodId, ym) => S.receipts.find((r) => r.period_id === periodId && r.month.slice(0, 7) === ym);
   const debtById = () => Object.fromEntries(S.debts.map((d) => [d.id, d]));
   const isLate = (i) => !i.paid_on && i.due_date < todayStr();
 
   function monthSummary(ym) {
-    const salary = sum(S.salary.filter((p) => p.start_month.slice(0, 7) <= ym && p.end_month.slice(0, 7) >= ym), (p) => p.amount);
+    const periods = S.salary.filter((p) => p.start_month.slice(0, 7) <= ym && p.end_month.slice(0, 7) >= ym);
+    const salary = sum(periods, (p) => p.amount);
+    const salaryReceived = sum(periods, (p) => (receiptFor(p.id, ym) || {}).amount);
     const other = sum(S.incomes.filter((i) => i.received_on.startsWith(ym)), (i) => i.amount);
     const bills = S.inst.filter((i) => i.due_date.startsWith(ym));
     const bill = sum(bills, (i) => i.amount);
     const paid = sum(bills.filter((i) => i.paid_on), (i) => i.amount);
     const income = salary + other;
-    return { ym, idx: Number(ym.slice(5)) - 1, salary, other, income, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: income - paid };
+    const incomeReceived = salaryReceived + other;
+    return {
+      ym, idx: Number(ym.slice(5)) - 1, periods, salary, salaryReceived, other, income, incomeReceived,
+      pending: income - incomeReceived, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: incomeReceived - paid,
+    };
   }
 
   function yearSummary(y) {
     const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`).filter((ym) => ym >= MIN_YM).map(monthSummary);
-    const t = { income: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0 };
+    const t = { income: 0, incomeReceived: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0 };
     months.forEach((m) => { for (const k in t) t[k] += m[k]; });
+    t.pending = t.income - t.incomeReceived;
     t.net = t.income - t.bill;
-    t.cash = t.income - t.paid;
+    t.cash = t.incomeReceived - t.paid;
     return { months, total: t };
   }
 
@@ -92,7 +101,9 @@
       run(sb.from("debts").select("*").order("created_at")),
       run(sb.from("installments").select("*").order("due_date")),
     ]);
-    Object.assign(S, { salary, incomes, debts, inst });
+    const rc = await sb.from("salary_receipts").select("*");
+    if (rc.error) toast("Tabel salary_receipts belum ada. Jalankan ulang supabase/schema.sql", true);
+    Object.assign(S, { salary, receipts: rc.data || [], incomes, debts, inst });
   }
 
   async function refresh() { await loadAll(); render(); }
@@ -176,17 +187,17 @@
     return `<div class="chart">${months.map((m) => `
       <div class="col ${m.idx === selIndex ? "sel" : ""}" title="${MONTHS[m.idx]}: pemasukan ${rp(m.income)} · tagihan ${rp(m.bill)}">
         <div class="bars">
-          <div class="bar i" style="height:${(m.income / max) * 100}%"></div>
+          <div class="bar i" style="height:${(m.income / max) * 100}%"><i style="height:${m.income ? (m.incomeReceived / m.income) * 100 : 0}%"></i></div>
           <div class="bar o" style="height:${(m.bill / max) * 100}%"></div>
         </div>
         <div class="m">${shortMonth(m.idx)}</div>
       </div>`).join("")}</div>
-      <div class="legend"><span><i class="dot in"></i> Pemasukan</span><span><i class="dot out"></i> Tagihan</span></div>`;
+      <div class="legend"><span><i class="dot in"></i> Pemasukan (pucat = belum diterima)</span><span><i class="dot out"></i> Tagihan</span></div>`;
   }
 
   function statCards(t, labels = {}) {
     return `<div class="grid cols4">
-      <div class="card stat"><div class="k"><i class="dot in"></i>Pemasukan</div><div class="v">${rp(t.income)}</div><div class="s">Gaji ${rp(t.salary)} · Lain ${rp(t.other)}</div></div>
+      <div class="card stat"><div class="k"><i class="dot in"></i>Pemasukan diterima</div><div class="v">${rp(t.incomeReceived)}</div><div class="s">Prediksi ${rp(t.income)}</div></div>
       <div class="card stat"><div class="k"><i class="dot gold"></i>Total tagihan</div><div class="v">${rp(t.bill)}</div><div class="s">${labels.billNote || ""}</div></div>
       <div class="card stat"><div class="k"><i class="dot in"></i>Sudah dibayar</div><div class="v in">${rp(t.paid)}</div><div class="s">Kas tersisa ${rp(t.cash)}</div></div>
       <div class="card stat"><div class="k"><i class="dot out"></i>Belum dibayar</div><div class="v out">${rp(t.unpaid)}</div><div class="s">${labels.unpaidNote || ""}</div></div>
@@ -199,13 +210,33 @@
     return `<div class="hero">
       <div>
         <small>${title}</small>
-        <div class="big ${t.net < 0 ? "neg" : ""}">${rp(t.net)}</div>
-        <div class="sub">${t.net >= 0 ? "Surplus" : "Defisit"} setelah seluruh tagihan · ${rp(t.income)} pemasukan − ${rp(t.bill)} tagihan</div>
+        <div class="big ${t.cash < 0 ? "neg" : ""}">${rp(t.cash)}</div>
+        <div class="sub">Realisasi: pemasukan yang sudah diterima dikurangi tagihan yang sudah dibayar</div>
+        <div class="hero-sub">
+          <span><small>Prediksi neraca</small><b class="${t.net < 0 ? "neg" : ""}">${rp(t.net)}</b></span>
+          <span><small>Belum diterima</small><b>${rp(t.pending)}</b></span>
+          <span><small>Belum dibayar</small><b>${rp(t.unpaid)}</b></span>
+        </div>
       </div>
       <div class="ring" title="${rp(t.paid)} dari ${rp(t.bill)} tagihan sudah dibayar">
         <svg viewBox="0 0 124 124"><circle class="bg" cx="62" cy="62" r="52"/><circle class="fg" cx="62" cy="62" r="52" stroke-dasharray="${(C * pct) / 100} ${C}"/></svg>
         <div class="txt"><b>${pct}%</b><span>terbayar</span></div>
       </div>
+    </div>`;
+  }
+
+  function salaryCheck(p, ym, r) {
+    return `<button class="check ${r ? "on" : ""}" data-act="toggle-salary" data-id="${p.id}" data-ym="${ym}" aria-label="${r ? "Tandai belum diterima" : "Tandai sudah diterima"}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
+  }
+
+  function salaryRow(p, ym) {
+    const r = receiptFor(p.id, ym);
+    return `<div class="item">
+      ${salaryCheck(p, ym, r)}
+      <div class="grow"><div class="t">${esc(p.label)}</div><div class="d">${r ? `Diterima ${dateLabel(r.received_on)}` : "Gaji bulanan · belum diterima"}</div></div>
+      ${r ? "" : `<span class="pill warn">Menunggu</span>`}
+      <div class="amt ${r ? "in" : "muted"}">${rp(r ? r.amount : p.amount)}</div>
+      ${r ? `<button class="icon-btn" data-act="edit-receipt" data-id="${r.id}" aria-label="Ubah">⋯</button>` : ""}
     </div>`;
   }
 
@@ -224,10 +255,10 @@
       const m = monthSummary(S.ym);
       const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
       const unpaidN = bills.filter((b) => !b.paid_on).length;
-      return head + heroHtml(m, `Neraca ${monthLabel(S.ym)}`) +
+      return head + heroHtml(m, `Realisasi · ${monthLabel(S.ym)}`) +
         statCards(m, { billNote: `${bills.length} tagihan`, unpaidNote: `${unpaidN} belum dibayar` }) +
         `<div class="grid main" style="margin-top:14px">
-          <div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>
+          <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div></div>
           <div class="grid">
             <div class="card"><h3>Tahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
             <div class="card stat"><div class="k"><i class="dot out"></i>Total sisa hutang</div><div class="v">${rp(outstanding)}</div><div class="s">${activePlans} cicilan aktif · seluruh periode</div></div>
@@ -245,7 +276,7 @@
     });
     const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
     const maxC = Math.max(1, ...rows.map((r) => r[1].bill));
-    return head + heroHtml(t, `Neraca tahun ${S.year}`) +
+    return head + heroHtml(t, `Realisasi · tahun ${S.year}`) +
       statCards(t, { billNote: "Seluruh bulan", unpaidNote: `Sisa hutang total ${rp(outstanding)}` }) +
       `<div class="grid main" style="margin-top:14px">
         <div class="card"><h3>Pemasukan vs tagihan</h3>${chartHtml(ys.months, -1)}</div>
@@ -258,39 +289,44 @@
 
   function viewNeraca() {
     const m = monthSummary(S.ym);
-    const salaryRows = S.salary.filter((p) => p.start_month.slice(0, 7) <= S.ym && p.end_month.slice(0, 7) >= S.ym);
     const incomes = S.incomes.filter((i) => i.received_on.startsWith(S.ym));
     const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
     const y = Number(S.ym.slice(0, 4));
     const ys = yearSummary(y);
-    let run = 0;
+    let acc = 0;
     const body = ys.months.map((x) => {
-      run += x.cash;
-      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.unpaid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td>${rp(run)}</td></tr>`;
+      acc += x.cash;
+      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.incomeReceived)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td class="${x.cash < 0 ? "out" : ""}">${rp(x.cash)}</td><td>${rp(acc)}</td></tr>`;
     }).join("");
     const t = ys.total;
 
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Neraca</h2></div>${periodBar("month")}</div>
       <div class="ledger">
         <div class="card"><h3>Pemasukan</h3><div class="list">
-          ${salaryRows.map((p) => `<div class="item"><div class="grow"><div class="t">${esc(p.label)}</div><div class="d">Gaji bulanan</div></div><div class="amt in">${rp(p.amount)}</div></div>`).join("")}
+          ${m.periods.map((p) => salaryRow(p, S.ym)).join("")}
           ${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div></div>`).join("")}
-          ${!salaryRows.length && !incomes.length ? `<div class="empty">Belum ada pemasukan.</div>` : ""}
-        </div><div class="total"><span>Total pemasukan</span><span class="serif in">${rp(m.income)}</span></div></div>
+          ${!m.periods.length && !incomes.length ? `<div class="empty">Belum ada pemasukan.</div>` : ""}
+        </div>
+        <div class="total"><span>Prediksi pemasukan</span><span class="serif">${rp(m.income)}</span></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah diterima</span><span class="serif in">${rp(m.incomeReceived)}</span></div></div>
         <div class="card"><h3>Kewajiban</h3><div class="list">
           ${bills.map((b) => billRow(b, false)).join("") || `<div class="empty">Tidak ada tagihan.</div>`}
-        </div><div class="total"><span>Total tagihan</span><span class="serif out">${rp(m.bill)}</span></div></div>
+        </div>
+        <div class="total"><span>Total tagihan</span><span class="serif">${rp(m.bill)}</span></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah dibayar</span><span class="serif out">${rp(m.paid)}</span></div></div>
       </div>
-      <div class="card" style="margin-top:14px"><div class="balance">
-        <div><div class="muted" style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Neraca ${monthLabel(S.ym)}</div>
-          <div class="serif ${m.net < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.net)}</div>
-          <div class="muted" style="font-size:13px">Pemasukan − seluruh tagihan</div></div>
-        <div style="text-align:right"><div class="muted" style="font-size:13px">Kas saat ini (pemasukan − yang sudah dibayar)</div><div class="serif" style="font-size:22px">${rp(m.cash)}</div></div>
-      </div></div>
+      <div class="grid cols2" style="margin-top:14px">
+        <div class="card stat"><div class="k"><i class="dot gold"></i>Prediksi neraca ${monthLabel(S.ym)}</div>
+          <div class="v ${m.net < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.net)}</div>
+          <div class="s">Seluruh pemasukan terjadwal − seluruh tagihan</div></div>
+        <div class="card stat"><div class="k"><i class="dot in"></i>Realisasi kas ${monthLabel(S.ym)}</div>
+          <div class="v ${m.cash < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.cash)}</div>
+          <div class="s">Yang sudah diterima − yang sudah dibayar</div></div>
+      </div>
       <div class="card" style="margin-top:14px"><h3>Rekap tahun ${y}</h3><div class="tbl-wrap"><table>
-        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Tagihan</th><th>Dibayar</th><th>Belum</th><th>Neraca</th><th>Kas kumulatif</th></tr></thead>
+        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Diterima</th><th>Tagihan</th><th>Dibayar</th><th>Prediksi</th><th>Realisasi</th><th>Kas kumulatif</th></tr></thead>
         <tbody>${body}</tbody>
-        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.unpaid)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td></tr></tfoot>
+        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.incomeReceived)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td><td>${rp(acc)}</td></tr></tfoot>
       </table></div></div>`;
   }
 
@@ -305,7 +341,7 @@
         <div class="card stat"><div class="k"><i class="dot gold"></i>Total tagihan</div><div class="v">${rp(m.bill)}</div><div class="s">${bills.length} tagihan</div></div>
         <div class="card stat"><div class="k"><i class="dot in"></i>Sudah dibayar</div><div class="v in">${rp(m.paid)}</div><div class="s">${paid.length} tagihan</div></div>
         <div class="card stat"><div class="k"><i class="dot out"></i>Belum dibayar</div><div class="v out">${rp(m.unpaid)}</div><div class="s">${unpaid.length} tagihan</div></div>
-        <div class="card stat"><div class="k"><i class="dot"></i>Neraca bulan</div><div class="v ${m.net < 0 ? "out" : "in"}">${rp(m.net)}</div><div class="s">Pemasukan ${rp(m.income)}</div></div>
+        <div class="card stat"><div class="k"><i class="dot"></i>Prediksi neraca</div><div class="v ${m.net < 0 ? "out" : "in"}">${rp(m.net)}</div><div class="s">Realisasi kas ${rp(m.cash)}</div></div>
       </div>
       ${group("Belum dibayar", unpaid, "warn")}
       ${group("Sudah dibayar", paid, "in")}`;
@@ -317,10 +353,16 @@
     const m = monthSummary(S.ym);
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pemasukan</h2></div>${periodBar("month")}</div>
       <div class="grid main">
+        <div class="grid">
+        <div class="card"><h3>Gaji · ${monthLabel(S.ym)}</h3>
+          ${m.periods.length ? `<div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div>
+            <div class="balance"><span class="muted">Diterima ${rp(m.salaryReceived)} dari ${rp(m.salary)}</span><span class="pill ${m.salaryReceived >= m.salary ? "in" : "warn"}">${m.salaryReceived >= m.salary ? "Lengkap" : `Menunggu ${rp(m.salary - m.salaryReceived)}`}</span></div>` : `<div class="empty">Tidak ada gaji terjadwal di bulan ini.</div>`}
+        </div>
         <div class="card"><h3>Pemasukan lain · ${monthLabel(S.ym)}</h3>
           <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button></div>
           ${incomes.length ? `<div class="list">${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div><button class="icon-btn" data-act="edit-income" data-id="${i.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada pemasukan lain di bulan ini.</div>`}
-          <div class="balance"><span class="muted">Total bulan ini (gaji + lain)</span><span class="serif in" style="font-size:20px">${rp(m.income)}</span></div>
+          <div class="balance"><span class="muted">Total diterima bulan ini (gaji + lain)</span><span class="serif in" style="font-size:20px">${rp(m.incomeReceived)}</span></div>
+        </div>
         </div>
         <div class="card"><h3>Gaji per periode</h3>
           <div class="fab-row"><button class="btn primary sm" data-act="add-salary">+ Atur periode gaji</button></div>
@@ -405,6 +447,29 @@
       render();
       const { error } = await sb.from("installments").update({ paid_on: i.paid_on }).eq("id", i.id);
       if (error) { i.paid_on = prev; render(); toast(error.message, true); }
+    },
+
+    async "toggle-salary"(el) {
+      const p = S.salary.find((x) => x.id === el.dataset.id);
+      const ym = el.dataset.ym;
+      const r = receiptFor(p.id, ym);
+      el.disabled = true;
+      if (r) await run(sb.from("salary_receipts").delete().eq("id", r.id), "Ditandai belum diterima");
+      else await run(sb.from("salary_receipts").insert({ period_id: p.id, month: `${ym}-01`, received_on: todayStr(), amount: p.amount }), "Gaji ditandai diterima");
+      await refresh();
+    },
+    "edit-receipt"(el) {
+      const r = S.receipts.find((x) => x.id === el.dataset.id);
+      openModal("Gaji diterima", `
+        <div class="row2">
+          <label class="field"><span>Nominal diterima (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${r.amount}"></label>
+          <label class="field"><span>Tanggal diterima</span><input type="date" name="date" required value="${r.received_on}"></label>
+        </div>
+        <p class="hint">Ubah nominal jika gaji yang masuk berbeda dari yang dijadwalkan.</p>`,
+      async (f) => {
+        await run(sb.from("salary_receipts").update({ amount: money(f.amount), received_on: f.date }).eq("id", r.id), "Tersimpan");
+        await refresh();
+      });
     },
 
     "add-salary"() {
@@ -599,7 +664,7 @@
 
   $("#logout").addEventListener("click", async () => {
     await sb.auth.signOut();
-    Object.assign(S, { salary: [], incomes: [], debts: [], inst: [] });
+    Object.assign(S, { salary: [], receipts: [], incomes: [], debts: [], inst: [] });
     showGate();
   });
 

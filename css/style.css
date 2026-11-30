@@ -390,3 +390,13 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 .logo { box-shadow: 0 8px 20px -8px rgba(233, 196, 106, .5); }
 .creditor > header { flex-wrap: wrap; row-gap: 2px; }
 .creditor > header h3 { white-space: nowrap; }
+
+.chart .bar.i { position: relative; background: color-mix(in srgb, var(--in) 28%, transparent); }
+.chart .bar.i > i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--in); border-radius: inherit; transition: height .5s; }
+.hero .sub { max-width: 520px; }
+.hero-sub { display: flex; gap: 10px 30px; flex-wrap: wrap; margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(246, 241, 228, .14); position: relative; z-index: 1; }
+.hero-sub span { display: block; }
+.hero-sub small { display: block; font-size: 10.5px; }
+.hero-sub b { font-family: var(--serif); font-size: 18px; font-weight: 600; }
+.hero-sub b.neg { color: #ffb08f; }
+.muted.amt, .amt.muted { color: var(--muted); }
