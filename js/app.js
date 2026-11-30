@@ -69,7 +69,7 @@
       const settled = pay && pay.paid_on;
       const full = settled && pay.amount >= total;
       const extra = settled && !full ? ` · tambahan ${rp(total - pay.amount)} setelah dibayar` : "";
-      return { kind: "pl", id: a.id, ym, name: a.name, group: a.name, sub: `Pay Later · ${ch.length} transaksi${extra}`, due_date: dueDateFor(ym, (pay && pay.due_day) || a.due_day), amount: total, paid_on: full ? pay.paid_on : null, paid_amount: settled ? Math.min(pay.amount, total) : 0 };
+      return { kind: "pl", id: a.id, ym, name: a.name, group: a.name, sub: `Pay Later · ${ch.length} transaksi${extra}`, due_date: dueDateFor(ym, a.due_day), amount: total, paid_on: full ? pay.paid_on : null, paid_amount: settled ? Math.min(pay.amount, total) : 0 };
     }).filter(Boolean);
     return [...inst, ...rec, ...pl];
   }
@@ -481,7 +481,7 @@
         <div>${state}<button class="icon-btn" data-act="edit-pl-acc" data-id="${a.id}" aria-label="Ubah">⋯</button></div></div>
         <div class="serif" style="font-size:28px;margin:10px 0 2px">${rp(it ? it.amount : 0)}</div>
         <div class="muted" style="font-size:13px;margin-bottom:12px">Tagihan ${monthLabel(S.ym)} · ${n} transaksi${it ? ` · jatuh tempo ${dateLabel(it.due_date)}` : ""}</div>
-        <button class="btn primary sm" data-act="open-pl" data-id="${a.id}" data-ym="${S.ym}">+ Tambah transaksi</button></div>`;
+        <button class="btn primary sm" data-act="open-pl" data-id="${a.id}" data-ym="${S.ym}">+ Tambah / lihat transaksi</button></div>`;
     }).join("");
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pay Later</h2></div><div class="controls">${periodBar("month")}<button class="btn primary" data-act="add-pl-acc">+ Akun Pay Later</button></div></div>
       ${cards ? `<div class="grid cols2">${cards}</div>` : `<div class="card"><div class="empty">Belum ada akun Pay Later. Tambahkan SPayLater, TikTok PayLater, Gopay Pinjam, atau sejenisnya, lalu catat transaksinya tiap kali dipakai.</div></div>`}`;
@@ -798,44 +798,51 @@
     await refresh();
   }
 
-  const dueOf = (a, ym) => dueDateFor(ym, (plPayFor(a.id, ym) || {}).due_day || a.due_day);
-
   function openPayLater(a, ym) {
-    const ch = plChargesFor(a.id, ym).sort((x, y) => x.charged_on.localeCompare(y.charged_on));
+    const all = S.plCharges.filter((c) => c.account_id === a.id);
+    const ch = all.filter((c) => c.bill_month.slice(0, 7) === ym).sort((x, y) => x.charged_on.localeCompare(y.charged_on));
     const total = sum(ch, (c) => c.amount);
-    const list = ch.length ? `<div class="list" style="margin-bottom:16px">${ch.map((c) => `<div class="item"><div class="grow"><div class="t">${esc(c.note || "Transaksi")}</div><div class="d">${dateLabel(c.charged_on)}</div></div><div class="amt">${rp(c.amount)}</div><button type="button" class="icon-btn" data-act="del-pl-charge" data-id="${c.id}" data-acc="${a.id}" data-ym="${ym}" aria-label="Hapus transaksi">×</button></div>`).join("")}</div>` : "";
+    const months = [...new Set(all.map((c) => c.bill_month.slice(0, 7)))].sort();
+    const chips = months.length ? `<div class="chips">${months.map((m) => `<button type="button" class="chip ${m === ym ? "on" : ""}" data-act="open-pl" data-id="${a.id}" data-ym="${m}">${monthLabel(m)} · ${rp(sum(all.filter((c) => c.bill_month.slice(0, 7) === m), (c) => c.amount))}</button>`).join("")}</div>` : "";
+    const list = ch.length ? `<div class="list" style="margin-bottom:16px">${ch.map((c) => `<div class="item"><div class="grow"><div class="t">${esc(c.note || "Transaksi")}</div><div class="d">${dateLabel(c.charged_on)}</div></div><div class="amt">${rp(c.amount)}</div><button type="button" class="icon-btn" data-act="del-pl-charge" data-id="${c.id}" data-acc="${a.id}" data-ym="${ym}" aria-label="Hapus transaksi">×</button></div>`).join("")}</div>` : `<div class="empty" style="padding:8px 0 16px">Belum ada transaksi di tagihan ${monthLabel(ym)}.</div>`;
+    const offsetStart = addMonths(todayStr().slice(0, 7), a.bill_offset);
     openModal(`${a.name} · ${monthLabel(ym)}`, `
       <div class="serif" style="font-size:30px">${rp(total)}</div>
-      <div class="muted" style="margin-bottom:14px">Total tagihan bulan ini · ${ch.length} transaksi · dijumlahkan otomatis</div>
+      <div class="muted" style="margin-bottom:12px">Tagihan ${monthLabel(ym)} · jatuh tempo ${dateLabel(dueDateFor(ym, a.due_day))} · ${ch.length} transaksi</div>
+      ${chips}
       ${list}
-      <h4>Jatuh tempo bulan ini</h4>
-      <div class="row2" style="align-items:end">
-        <label class="field"><span>Tanggal penagihan</span>${daySelect("due", ym, (plPayFor(a.id, ym) || {}).due_day || a.due_day)}</label>
-        <div class="field"><button type="button" class="btn sm" data-act="save-pl-due" data-acc="${a.id}" data-ym="${ym}" style="width:100%;padding:11px">Simpan tanggal</button></div>
-      </div>
-      <p class="hint">Jatuh tempo saat ini ${dateLabel(dueOf(a, ym))}. Berlaku hanya untuk bulan ini. Kosongkan (Akhir bulan) untuk jatuh tempo di hari terakhir.</p>
       <h4>Tambah transaksi</h4>
       <div class="row2">
         <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required></label>
         <label class="field"><span>Tanggal transaksi</span><input type="date" name="date" required value="${todayStr()}"></label>
       </div>
-      <label class="field"><span>Catatan (opsional)</span><input name="note" placeholder="mis. beli sepatu"></label>
+      <label class="field"><span>Catatan (opsional)</span><input name="note" placeholder="mis. tiket pesawat"></label>
       <div class="row2">
-        <label class="field"><span>Ditagih di bulan</span><input type="month" name="month" required value="${ym}"></label>
+        <label class="field"><span>Ditagih di bulan</span><input type="month" name="month" required value="${offsetStart}"></label>
         <label class="field"><span>Ulangi (bulan)</span><input type="number" name="repeat" min="1" max="36" value="1"></label>
       </div>
-      <p class="hint">Isi "Ulangi" lebih dari 1 untuk cicilan Pay Later: nominal yang sama dibuat untuk beberapa bulan berturut-turut.</p>`,
+      <p class="hint" id="pl-hint"></p>`,
     async (f) => {
       const n = Math.max(1, Math.min(36, Number(f.repeat) || 1));
       const rows = Array.from({ length: n }, (_, k) => ({ account_id: a.id, charged_on: f.date, bill_month: `${addMonths(f.month, k)}-01`, amount: money(f.amount), note: f.note.trim() || null }));
-      await run(sb.from("paylater_charges").insert(rows), n > 1 ? `${n} bulan ditambahkan` : "Transaksi ditambahkan");
+      await run(sb.from("paylater_charges").insert(rows), `Masuk ke tagihan ${monthLabel(f.month)}${n > 1 ? ` dan ${n - 1} bulan berikutnya` : ""}`);
       await refresh();
-      openPayLater(a, ym);
+      openPayLater(a, f.month);
       return "keep";
     }, "Tambah");
     const dateEl = $('[name="date"]', modal);
     const monthEl = $('[name="month"]', modal);
-    dateEl.addEventListener("change", () => { if (dateEl.value) monthEl.value = addMonths(dateEl.value.slice(0, 7), a.bill_offset); });
+    const repeatEl = $('[name="repeat"]', modal);
+    const hint = $("#pl-hint", modal);
+    const showHint = () => {
+      if (!monthEl.value) return;
+      const n = Math.max(1, Number(repeatEl.value) || 1);
+      hint.textContent = `Transaksi masuk ke tagihan ${monthLabel(monthEl.value)}, jatuh tempo ${dateLabel(dueDateFor(monthEl.value, a.due_day))}${n > 1 ? `, diulang ${n} bulan` : ""}. Tanggal jatuh tempo mengikuti pengaturan akun.`;
+    };
+    dateEl.addEventListener("change", () => { if (dateEl.value) monthEl.value = addMonths(dateEl.value.slice(0, 7), a.bill_offset); showHint(); });
+    monthEl.addEventListener("change", showHint);
+    repeatEl.addEventListener("input", showHint);
+    showHint();
   }
 
   const formPlAcc = (a = {}) => `<label class="field"><span>Nama</span><input name="name" required placeholder="mis. SPayLater" value="${esc(a.name || "")}"></label>
@@ -846,16 +853,6 @@
   const plAccPayload = (f) => ({ name: f.name.trim(), due_day: dayValue(f.day), bill_offset: Number(f.offset) });
 
   Object.assign(actions, {
-    async "save-pl-due"(el) {
-      const a = S.plAccounts.find((x) => x.id === el.dataset.acc);
-      const ym = el.dataset.ym;
-      const day = dayValue($('[name="due"]', modal).value);
-      const pay = plPayFor(a.id, ym);
-      if (pay) await run(sb.from("paylater_payments").update({ due_day: day }).eq("id", pay.id), "Tanggal penagihan disimpan");
-      else await run(sb.from("paylater_payments").insert({ account_id: a.id, month: `${ym}-01`, amount: 0, paid_on: null, due_day: day }), "Tanggal penagihan disimpan");
-      await refresh();
-      openPayLater(a, ym);
-    },
     "open-pl"(el) { openPayLater(S.plAccounts.find((x) => x.id === el.dataset.id), el.dataset.ym); },
     "add-pl-acc"() {
       openModal("Tambah akun Pay Later", formPlAcc() + `<p class="hint">"Bulan berikutnya" artinya belanja di bulan ini baru ditagih bulan depan. Tiap transaksi tetap bisa dipindah bulan saat dicatat.</p>`, async (f) => {
