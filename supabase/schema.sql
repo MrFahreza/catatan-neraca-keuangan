@@ -92,6 +92,13 @@ create table if not exists public.expenses (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.categories (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('income', 'expense')),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.paylater_accounts (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -132,7 +139,7 @@ begin
   foreach t in array array[
     'salary_periods', 'salary_receipts', 'incomes', 'debts', 'installments',
     'recurring_expenses', 'recurring_payments', 'expenses',
-    'paylater_accounts', 'paylater_charges', 'paylater_payments'
+    'paylater_accounts', 'paylater_charges', 'paylater_payments', 'categories'
   ]
   loop
     execute format('alter table public.%I add column if not exists updated_at timestamptz not null default now()', t);
@@ -150,6 +157,16 @@ create unique index if not exists recurring_payments_active_uq on public.recurri
 
 create unique index if not exists paylater_payments_active_uq on public.paylater_payments (account_id, month) where deleted_at is null;
 create index if not exists paylater_charges_idx on public.paylater_charges (account_id, bill_month);
+
+create unique index if not exists categories_active_uq on public.categories (type, lower(name)) where deleted_at is null;
+
+insert into public.categories (type, name)
+select 'income', n from unnest(array['Bonus', 'Uang Dinas', 'THR', 'Pemberian', 'Lainnya']) as n
+where not exists (select 1 from public.categories where type = 'income');
+
+insert into public.categories (type, name)
+select 'expense', n from unnest(array['Makan', 'Transport', 'Belanja', 'Kesehatan', 'Hiburan', 'Pendidikan', 'Lainnya']) as n
+where not exists (select 1 from public.categories where type = 'expense');
 
 create index if not exists installments_due_idx on public.installments (due_date);
 create index if not exists installments_debt_idx on public.installments (debt_id);

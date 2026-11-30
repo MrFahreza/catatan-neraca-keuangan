@@ -34,6 +34,7 @@
     recurring: [],
     recPayments: [],
     expenses: [],
+    categories: [],
     plAccounts: [],
     plCharges: [],
     plPayments: [],
@@ -173,7 +174,7 @@
 
   async function loadAll() {
     const live = (t) => sb.from(t).select("*").is("deleted_at", null);
-    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments] = await Promise.all([
+    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories] = await Promise.all([
       run(live("salary_periods").order("start_month")),
       run(live("salary_receipts")),
       run(live("incomes").order("received_on", { ascending: false })),
@@ -185,14 +186,23 @@
       run(live("paylater_accounts").order("created_at")),
       run(live("paylater_charges")),
       run(live("paylater_payments")),
+      run(live("categories").order("name")),
     ]);
-    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments });
+    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories });
   }
 
   async function refresh() { await loadAll(); render(); }
 
   const modal = $("#modal");
   let modalSubmit = null;
+
+  const catList = (type) => S.categories.filter((c) => c.type === type).sort((a, b) => (a.name === "Lainnya") - (b.name === "Lainnya") || a.name.localeCompare(b.name));
+  function catOptions(type, selected) {
+    const names = catList(type).map((c) => c.name);
+    const base = names.length ? names : type === "income" ? CATEGORIES : EXP_CATS;
+    const all = selected && !base.includes(selected) ? [...base, selected] : base;
+    return all.map((n) => `<option ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("");
+  }
 
   function uniqueCreditors() {
     const seen = new Map();
@@ -281,6 +291,7 @@
   const money = (v) => Number(String(v || "").replace(/\D/g, "")) || 0;
 
   function eyebrow() {
+    if (S.tab === "master") return "Pengaturan";
     if (S.tab === "kewajiban") return S.kw === "paylater" ? monthLabel(S.ym) : "Seluruh periode";
     if (S.tab === "dashboard" && S.mode === "year") return `Tahun ${S.year}`;
     return monthLabel(S.ym);
@@ -554,6 +565,20 @@
       ${cards ? `<div class="grid cols2">${cards}</div>` : `<div class="card"><div class="empty">Belum ada akun Pay Later. Tambahkan SPayLater, TikTok PayLater, Gopay Pinjam, atau sejenisnya, lalu catat transaksinya tiap kali dipakai.</div></div>`}`;
   }
 
+  function viewMaster() {
+    const section = (type, title) => {
+      const used = (name) => (type === "income" ? S.incomes : S.expenses).filter((x) => x.category === name).length;
+      const list = catList(type);
+      return `<div class="card"><h3>${title}</h3>
+        <div class="fab-row"><button class="btn primary sm" data-act="add-cat" data-type="${type}">+ Tambah kategori</button></div>
+        ${list.length ? `<div class="list">${list.map((c) => `<div class="item"><div class="grow"><div class="t">${esc(c.name)}</div><div class="d">Dipakai ${used(c.name)} catatan</div></div><button class="icon-btn" data-act="edit-cat" data-id="${c.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada kategori.</div>`}
+      </div>`;
+    };
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">Pengaturan</small><h2>Master data</h2></div></div>
+      <div class="grid cols2">${section("income", "Kategori pemasukan")}${section("expense", "Kategori pengeluaran")}</div>
+      <p class="muted" style="margin-top:16px;font-size:13px">Pemberi hutang dikelola di Kewajiban → Hutang, dan akun Pay Later di Kewajiban → Pay Later. Mengubah nama kategori ikut mengubah catatan lama yang memakainya.</p>`;
+  }
+
   function viewKewajiban() {
     const seg = (v, label) => `<button data-act="kw" data-v="${v}" class="${S.kw === v ? "active" : ""}">${label}</button>`;
     const body = { rutin: viewRutin, paylater: viewPayLater }[S.kw] || viewHutang;
@@ -601,7 +626,7 @@
 
   function render() {
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === S.tab));
-    const views = { dashboard: viewDashboard, neraca: viewNeraca, tagihan: viewTagihan, pemasukan: viewPemasukan, pengeluaran: viewPengeluaran, kewajiban: viewKewajiban };
+    const views = { dashboard: viewDashboard, neraca: viewNeraca, tagihan: viewTagihan, pemasukan: viewPemasukan, pengeluaran: viewPengeluaran, kewajiban: viewKewajiban, master: viewMaster };
     const v = $("#view");
     const openIds = $$("details[open]", v).map((d) => d.dataset.id);
     v.innerHTML = views[S.tab]();
@@ -626,7 +651,7 @@
   }
 
   function formIncome(i = {}) {
-    return `<label class="field"><span>Kategori</span><select name="category">${CATEGORIES.map((c) => `<option ${i.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+    return `<label class="field"><span>Kategori</span><select name="category">${catOptions("income", i.category)}</select></label>
       <div class="row2">
         <label class="field"><span>Tanggal terima</span><input type="date" name="date" required value="${i.received_on || (S.ym === curYM() ? todayStr() : `${S.ym}-01`)}"></label>
         <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${i.amount ?? ""}"></label>
@@ -948,6 +973,42 @@
     },
   });
 
+  const catLabel = { income: "pemasukan", expense: "pengeluaran" };
+  const catTable = { income: ["incomes", "category"], expense: ["expenses", "category"] };
+
+  Object.assign(actions, {
+    "goto-master"() { S.tab = "master"; render(); window.scrollTo({ top: 0 }); },
+    "add-cat"(el) {
+      const type = el.dataset.type;
+      openModal(`Tambah kategori ${catLabel[type]}`, `<label class="field"><span>Nama kategori</span><input name="name" required maxlength="40" placeholder="${type === "income" ? "mis. Freelance" : "mis. Langganan"}"></label>`, async (f) => {
+        const name = f.name.trim();
+        if (catList(type).some((c) => c.name.toLowerCase() === name.toLowerCase())) { toast("Kategori itu sudah ada", true); throw new Error("dup"); }
+        await run(sb.from("categories").insert({ type, name }), "Kategori ditambahkan");
+        await refresh();
+      });
+    },
+    "edit-cat"(el) {
+      const c = S.categories.find((x) => x.id === el.dataset.id);
+      openModal(`Ubah kategori ${catLabel[c.type]}`, `<label class="field"><span>Nama kategori</span><input name="name" required maxlength="40" value="${esc(c.name)}"></label>
+        <p class="hint">Catatan lama yang memakai kategori ini ikut berganti nama. Jika dihapus, catatan lama tetap tersimpan dengan nama kategori tersebut.</p>
+        <button type="button" class="btn danger sm" data-act="del-cat" data-id="${c.id}">Hapus kategori ini</button>`, async (f) => {
+        const name = f.name.trim();
+        if (catList(c.type).some((x) => x.id !== c.id && x.name.toLowerCase() === name.toLowerCase())) { toast("Kategori itu sudah ada", true); throw new Error("dup"); }
+        await run(sb.from("categories").update({ name }).eq("id", c.id));
+        if (name !== c.name) { const [t, col] = catTable[c.type]; await run(sb.from(t).update({ [col]: name }).eq(col, c.name), "Tersimpan"); }
+        else toast("Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-cat"(el) {
+      const c = S.categories.find((x) => x.id === el.dataset.id);
+      if (!confirmDelete(`kategori ${c.name}`)) return;
+      await softDelete("categories", "id", c.id, nowIso(), "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+  });
+
   let trashCache = {};
   const TRASH = [
     ["salary_periods", "Gaji", (r) => `${r.label} · ${monthLabel(r.start_month.slice(0, 7))} – ${monthLabel(r.end_month.slice(0, 7))} · ${rp(r.amount)}`],
@@ -956,10 +1017,11 @@
     ["debts", "Hutang", (r) => `${r.creditor}${r.title ? ` · ${r.title}` : ""}`],
     ["installments", "Cicilan", (r) => `${(debtById()[r.debt_id] || {}).creditor || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
     ["recurring_expenses", "Rutin", (r) => `${r.name} · ${rp(r.amount)}/bulan`],
+    ["categories", "Kategori", (r) => `${r.type === "income" ? "Pemasukan" : "Pengeluaran"} · ${r.name}`],
     ["paylater_accounts", "Pay Later", (r) => `${r.name} · jatuh tempo tgl ${r.due_day}`],
     ["paylater_charges", "Transaksi Pay Later", (r) => `${(S.plAccounts.find((a) => a.id === r.account_id) || {}).name || "-"} · ${r.note || "Transaksi"} · ${dateLabel(r.charged_on)} · ${rp(r.amount)}`],
   ];
-  const FORM_EXP = (e = {}) => `<label class="field"><span>Kategori</span><select name="category">${EXP_CATS.map((c) => `<option ${e.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+  const FORM_EXP = (e = {}) => `<label class="field"><span>Kategori</span><select name="category">${catOptions("expense", e.category)}</select></label>
       <div class="row2">
         <label class="field"><span>Tanggal</span><input type="date" name="date" required value="${e.spent_on || (S.ym === curYM() ? todayStr() : `${S.ym}-01`)}"></label>
         <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${e.amount ?? ""}"></label>
@@ -1130,7 +1192,7 @@
 
   $("#logout").addEventListener("click", async () => {
     await sb.auth.signOut();
-    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], plAccounts: [], plCharges: [], plPayments: [], incomes: [], debts: [], inst: [] });
+    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], plAccounts: [], plCharges: [], plPayments: [], categories: [], incomes: [], debts: [], inst: [] });
     showGate();
   });
 
