@@ -8,6 +8,7 @@
 
   const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
   const MIN_YM = "2026-11";
+  const EXP_CATS = ["Makan", "Transport", "Belanja", "Kesehatan", "Hiburan", "Pendidikan", "Lainnya"];
   const CATEGORIES = ["Bonus", "Uang Dinas", "THR", "Pemberian", "Lainnya"];
 
   const pad = (n) => String(n).padStart(2, "0");
@@ -32,6 +33,8 @@
     receipts: [],
     recurring: [],
     recPayments: [],
+    expenses: [],
+    kw: "hutang",
     incomes: [],
     debts: [],
     inst: [],
@@ -67,21 +70,24 @@
     const bills = billItems(ym);
     const bill = sum(bills, (i) => i.amount);
     const paid = sum(bills.filter((i) => i.paid_on), (i) => i.amount);
+    const exps = S.expenses.filter((e) => e.spent_on.startsWith(ym));
+    const spent = sum(exps, (e) => e.amount);
     const income = salary + other;
     const incomeReceived = salaryReceived + other;
     return {
       ym, idx: Number(ym.slice(5)) - 1, periods, salary, salaryReceived, other, income, incomeReceived,
-      pending: income - incomeReceived, bills, bill, paid, unpaid: bill - paid, net: income - bill, cash: incomeReceived - paid,
+      pending: income - incomeReceived, bills, bill, paid, unpaid: bill - paid, exps, spent, outflow: bill + spent,
+      net: income - bill - spent, cash: incomeReceived - paid - spent,
     };
   }
 
   function yearSummary(y) {
     const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`).filter((ym) => ym >= MIN_YM).map(monthSummary);
-    const t = { income: 0, incomeReceived: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0 };
+    const t = { income: 0, incomeReceived: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0, spent: 0, outflow: 0 };
     months.forEach((m) => { for (const k in t) t[k] += m[k]; });
     t.pending = t.income - t.incomeReceived;
-    t.net = t.income - t.bill;
-    t.cash = t.incomeReceived - t.paid;
+    t.net = t.income - t.bill - t.spent;
+    t.cash = t.incomeReceived - t.paid - t.spent;
     return { months, total: t };
   }
 
@@ -109,21 +115,28 @@
 
   async function run(promise, okMsg) {
     const { data, error } = await promise;
-    if (error) { toast(error.message || "Terjadi kesalahan", true); throw error; }
+    if (error) {
+      const stale = /deleted_at|does not exist|schema cache/i.test(error.message || "");
+      toast(stale ? "Database belum diperbarui. Jalankan ulang supabase/schema.sql" : error.message || "Terjadi kesalahan", true);
+      throw error;
+    }
     if (okMsg) toast(okMsg);
     return data;
   }
 
   async function loadAll() {
-    const [salary, incomes, debts, inst] = await Promise.all([
-      run(sb.from("salary_periods").select("*").order("start_month")),
-      run(sb.from("incomes").select("*").order("received_on", { ascending: false })),
-      run(sb.from("debts").select("*").order("created_at")),
-      run(sb.from("installments").select("*").order("due_date")),
+    const live = (t) => sb.from(t).select("*").is("deleted_at", null);
+    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments] = await Promise.all([
+      run(live("salary_periods").order("start_month")),
+      run(live("salary_receipts")),
+      run(live("incomes").order("received_on", { ascending: false })),
+      run(live("expenses").order("spent_on", { ascending: false })),
+      run(live("debts").order("created_at")),
+      run(live("installments").order("due_date")),
+      run(live("recurring_expenses")),
+      run(live("recurring_payments")),
     ]);
-    const [rc, re, rp2] = await Promise.all(["salary_receipts", "recurring_expenses", "recurring_payments"].map((t) => sb.from(t).select("*")));
-    if (rc.error || re.error || rp2.error) toast("Tabel baru belum ada. Jalankan ulang supabase/schema.sql", true);
-    Object.assign(S, { salary, receipts: rc.data || [], recurring: re.data || [], recPayments: rp2.data || [], incomes, debts, inst });
+    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments });
   }
 
   async function refresh() { await loadAll(); render(); }
@@ -135,6 +148,7 @@
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = body;
     $("#modal-submit").textContent = submitLabel;
+    $("#modal-submit").hidden = !onSubmit;
     modalSubmit = onSubmit;
     $$("[data-money]", modal).forEach((el) => {
       const fmt = () => { const d = el.value.replace(/\D/g, ""); el.value = d ? Number(d).toLocaleString("id-ID") : ""; };
@@ -167,7 +181,7 @@
   const money = (v) => Number(String(v || "").replace(/\D/g, "")) || 0;
 
   function eyebrow() {
-    if (S.tab === "hutang") return "Seluruh periode";
+    if (S.tab === "kewajiban") return "Seluruh periode";
     if (S.tab === "dashboard" && S.mode === "year") return `Tahun ${S.year}`;
     return monthLabel(S.ym);
   }
@@ -201,16 +215,16 @@
   }
 
   function chartHtml(months, selIndex) {
-    const max = Math.max(1, ...months.map((m) => Math.max(m.income, m.bill)));
+    const max = Math.max(1, ...months.map((m) => Math.max(m.income, m.outflow)));
     return `<div class="chart">${months.map((m) => `
-      <div class="col ${m.idx === selIndex ? "sel" : ""}" title="${MONTHS[m.idx]}: pemasukan ${rp(m.income)} · tagihan ${rp(m.bill)}">
+      <div class="col ${m.idx === selIndex ? "sel" : ""}" title="${MONTHS[m.idx]}: pemasukan ${rp(m.income)} · keluar ${rp(m.outflow)}">
         <div class="bars">
           <div class="bar i" style="height:${(m.income / max) * 100}%"><i style="height:${m.income ? (m.incomeReceived / m.income) * 100 : 0}%"></i></div>
-          <div class="bar o" style="height:${(m.bill / max) * 100}%"></div>
+          <div class="bar o" style="height:${(m.outflow / max) * 100}%"></div>
         </div>
         <div class="m">${shortMonth(m.idx)}</div>
       </div>`).join("")}</div>
-      <div class="legend"><span><i class="dot in"></i> Pemasukan (pucat = belum diterima)</span><span><i class="dot out"></i> Tagihan</span></div>`;
+      <div class="legend"><span><i class="dot in"></i> Pemasukan (pucat = belum diterima)</span><span><i class="dot out"></i> Tagihan &amp; pengeluaran</span></div>`;
   }
 
   function statCards(t, labels = {}) {
@@ -229,11 +243,12 @@
       <div>
         <small>${title}</small>
         <div class="big ${t.cash < 0 ? "neg" : ""}">${rp(t.cash)}</div>
-        <div class="sub">Realisasi: pemasukan yang sudah diterima dikurangi tagihan yang sudah dibayar</div>
+        <div class="sub">Realisasi: pemasukan diterima dikurangi tagihan terbayar dan pengeluaran</div>
         <div class="hero-sub">
           <span><small>Prediksi neraca</small><b class="${t.net < 0 ? "neg" : ""}">${rp(t.net)}</b></span>
           <span><small>Belum diterima</small><b>${rp(t.pending)}</b></span>
           <span><small>Belum dibayar</small><b>${rp(t.unpaid)}</b></span>
+          <span><small>Pengeluaran lain</small><b>${rp(t.spent)}</b></span>
         </div>
       </div>
       <div class="ring" title="${rp(t.paid)} dari ${rp(t.bill)} tagihan sudah dibayar">
@@ -273,10 +288,12 @@
       const m = monthSummary(S.ym);
       const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
       const unpaidN = bills.filter((b) => !b.paid_on).length;
+      const expCard = `<div class="card"><h3>Pengeluaran lain</h3>${m.exps.length ? `<div class="list">${[...m.exps].sort((a, b) => b.spent_on.localeCompare(a.spent_on)).slice(0, 5).map((e) => expRow(e, false)).join("")}</div>
+        <div class="balance"><span class="muted">${m.exps.length} transaksi</span><span class="serif out" style="font-size:18px">${rp(m.spent)}</span></div>` : `<div class="empty">Belum ada pengeluaran lain bulan ini.</div>`}</div>`;
       return head + heroHtml(m, `Realisasi · ${monthLabel(S.ym)}`) +
         statCards(m, { billNote: `${bills.length} tagihan`, unpaidNote: `${unpaidN} belum dibayar` }) +
         `<div class="grid main" style="margin-top:14px">
-          <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div></div>
+          <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>${expCard}</div>
           <div class="grid">
             <div class="card"><h3>Tahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
             <div class="card stat"><div class="k"><i class="dot out"></i>Total sisa hutang</div><div class="v">${rp(outstanding)}</div><div class="s">${activePlans} cicilan aktif · seluruh periode</div></div>
@@ -291,6 +308,7 @@
       byCreditor[i.group].bill += i.amount;
       if (i.paid_on) byCreditor[i.group].paid += i.amount;
     });
+    if (t.spent) byCreditor["Pengeluaran lain"] = { bill: t.spent, paid: t.spent };
     const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
     const maxC = Math.max(1, ...rows.map((r) => r[1].bill));
     return head + heroHtml(t, `Realisasi · tahun ${S.year}`) +
@@ -313,7 +331,7 @@
     let acc = 0;
     const body = ys.months.map((x) => {
       acc += x.cash;
-      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.incomeReceived)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td class="${x.cash < 0 ? "out" : ""}">${rp(x.cash)}</td><td>${rp(acc)}</td></tr>`;
+      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.incomeReceived)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.spent)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td class="${x.cash < 0 ? "out" : ""}">${rp(x.cash)}</td><td>${rp(acc)}</td></tr>`;
     }).join("");
     const t = ys.total;
 
@@ -326,24 +344,25 @@
         </div>
         <div class="total"><span>Prediksi pemasukan</span><span class="serif">${rp(m.income)}</span></div>
         <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah diterima</span><span class="serif in">${rp(m.incomeReceived)}</span></div></div>
-        <div class="card"><h3>Kewajiban</h3><div class="list">
-          ${bills.map((b) => billRow(b, false)).join("") || `<div class="empty">Tidak ada tagihan.</div>`}
+        <div class="card"><h3>Kewajiban &amp; pengeluaran</h3><div class="list">
+          ${bills.map((b) => billRow(b, false)).join("")}${m.exps.map((e) => expRow(e, false)).join("")}${!bills.length && !m.exps.length ? `<div class="empty">Tidak ada tagihan.</div>` : ""}
         </div>
         <div class="total"><span>Total tagihan</span><span class="serif">${rp(m.bill)}</span></div>
-        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah dibayar</span><span class="serif out">${rp(m.paid)}</span></div></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah dibayar</span><span class="serif out">${rp(m.paid)}</span></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Pengeluaran lain</span><span class="serif out">${rp(m.spent)}</span></div></div>
       </div>
       <div class="grid cols2" style="margin-top:14px">
         <div class="card stat"><div class="k"><i class="dot gold"></i>Prediksi neraca ${monthLabel(S.ym)}</div>
           <div class="v ${m.net < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.net)}</div>
-          <div class="s">Seluruh pemasukan terjadwal − seluruh tagihan</div></div>
+          <div class="s">Seluruh pemasukan terjadwal − tagihan − pengeluaran</div></div>
         <div class="card stat"><div class="k"><i class="dot in"></i>Realisasi kas ${monthLabel(S.ym)}</div>
           <div class="v ${m.cash < 0 ? "out" : "in"}" style="font-size:34px">${rp(m.cash)}</div>
-          <div class="s">Yang sudah diterima − yang sudah dibayar</div></div>
+          <div class="s">Yang sudah diterima − tagihan terbayar − pengeluaran</div></div>
       </div>
       <div class="card" style="margin-top:14px"><h3>Rekap tahun ${y}</h3><div class="tbl-wrap"><table>
-        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Diterima</th><th>Tagihan</th><th>Dibayar</th><th>Prediksi</th><th>Realisasi</th><th>Kas kumulatif</th></tr></thead>
+        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Diterima</th><th>Tagihan</th><th>Dibayar</th><th>Pengeluaran</th><th>Prediksi</th><th>Realisasi</th><th>Kas kumulatif</th></tr></thead>
         <tbody>${body}</tbody>
-        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.incomeReceived)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td><td>${rp(acc)}</td></tr></tfoot>
+        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.incomeReceived)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.spent)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td><td>${rp(acc)}</td></tr></tfoot>
       </table></div></div>`;
   }
 
@@ -388,6 +407,40 @@
       </div>`;
   }
 
+  function expRow(e, withEdit = true) {
+    return `<div class="item">
+      <div class="grow"><div class="t">${esc(e.category)}${e.note ? ` · ${esc(e.note)}` : ""}</div><div class="d">${dateLabel(e.spent_on)} · pengeluaran</div></div>
+      <div class="amt">${rp(e.amount)}</div>
+      ${withEdit ? `<button class="icon-btn" data-act="edit-exp" data-id="${e.id}" aria-label="Ubah">⋯</button>` : ""}
+    </div>`;
+  }
+
+  function viewPengeluaran() {
+    const m = monthSummary(S.ym);
+    const list = [...m.exps].sort((a, b) => b.spent_on.localeCompare(a.spent_on) || b.created_at.localeCompare(a.created_at));
+    const byCat = {};
+    list.forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
+    const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const maxC = Math.max(1, ...cats.map((c) => c[1]));
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pengeluaran</h2></div>${periodBar("month")}</div>
+      <div class="grid main">
+        <div class="card"><h3>Transaksi</h3>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-exp">+ Catat pengeluaran</button></div>
+          ${list.length ? `<div class="list">${list.map((e) => expRow(e)).join("")}</div>` : `<div class="empty">Belum ada pengeluaran di bulan ini. Catat makan, transport, atau belanja harian.</div>`}
+        </div>
+        <div class="card"><h3>Total bulan ini</h3>
+          <div class="serif out" style="font-size:32px">${rp(m.spent)}</div>
+          <div class="muted" style="font-size:13px;margin-bottom:12px">${list.length} transaksi · di luar tagihan dan cicilan</div>
+          ${cats.length ? `<div class="list">${cats.map(([c, v]) => `<div class="item"><div class="grow"><div class="t">${esc(c)}</div><div class="progress" style="margin-top:6px"><i style="width:${(v / maxC) * 100}%;background:var(--out)"></i></div></div><div class="amt">${rp(v)}</div></div>`).join("")}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function viewKewajiban() {
+    const seg = (v, label) => `<button data-act="kw" data-v="${v}" class="${S.kw === v ? "active" : ""}">${label}</button>`;
+    return `<div class="seg" style="margin-bottom:18px">${seg("hutang", "Hutang")}${seg("rutin", "Rutin bulanan")}</div>${S.kw === "rutin" ? viewRutin() : viewHutang()}`;
+  }
+
   function viewRutin() {
     const list = [...S.recurring].sort((x, y) => x.due_day - y.due_day);
     const active = list.filter((e) => recActive(e, S.ym));
@@ -429,7 +482,7 @@
 
   function render() {
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === S.tab));
-    const views = { dashboard: viewDashboard, neraca: viewNeraca, tagihan: viewTagihan, pemasukan: viewPemasukan, hutang: viewHutang, rutin: viewRutin };
+    const views = { dashboard: viewDashboard, neraca: viewNeraca, tagihan: viewTagihan, pemasukan: viewPemasukan, pengeluaran: viewPengeluaran, kewajiban: viewKewajiban };
     const v = $("#view");
     const openIds = $$("details[open]", v).map((d) => d.dataset.id);
     v.innerHTML = views[S.tab]();
@@ -462,7 +515,9 @@
       <label class="field"><span>Catatan (opsional)</span><input name="note" value="${esc(i.note || "")}"></label>`;
   }
 
-  const confirmDelete = (what) => confirm(`Hapus ${what}? Tindakan ini tidak bisa dibatalkan.`);
+  const confirmDelete = (what) => confirm(`Hapus ${what}? Data dipindah ke Sampah dan bisa dipulihkan.`);
+  const nowIso = () => new Date().toISOString();
+  const softDelete = (table, col, val, ts, okMsg) => run(sb.from(table).update({ deleted_at: ts }).eq(col, val).is("deleted_at", null), okMsg);
 
   const actions = {
     prev() { step(-1); },
@@ -485,7 +540,7 @@
       const ym = el.dataset.ym;
       const r = receiptFor(p.id, ym);
       el.disabled = true;
-      if (r) await run(sb.from("salary_receipts").delete().eq("id", r.id), "Ditandai belum diterima");
+      if (r) await softDelete("salary_receipts", "id", r.id, nowIso(), "Ditandai belum diterima");
       else await run(sb.from("salary_receipts").insert({ period_id: p.id, month: `${ym}-01`, received_on: todayStr(), amount: p.amount }), "Gaji ditandai diterima");
       await refresh();
     },
@@ -518,7 +573,9 @@
     },
     async "del-salary"(el) {
       if (!confirmDelete("periode gaji ini")) return;
-      await run(sb.from("salary_periods").delete().eq("id", el.dataset.id), "Dihapus");
+      const ts = nowIso();
+      await softDelete("salary_receipts", "period_id", el.dataset.id, ts);
+      await softDelete("salary_periods", "id", el.dataset.id, ts, "Dipindah ke Sampah");
       closeModal();
       await refresh();
     },
@@ -538,7 +595,7 @@
     },
     async "del-income"(el) {
       if (!confirmDelete("pemasukan ini")) return;
-      await run(sb.from("incomes").delete().eq("id", el.dataset.id), "Dihapus");
+      await softDelete("incomes", "id", el.dataset.id, nowIso(), "Dipindah ke Sampah");
       closeModal();
       await refresh();
     },
@@ -586,7 +643,9 @@
     },
     async "del-debt"(el) {
       if (!confirmDelete("hutang ini beserta seluruh cicilannya")) return;
-      await run(sb.from("debts").delete().eq("id", el.dataset.id), "Dihapus");
+      const ts = nowIso();
+      await softDelete("installments", "debt_id", el.dataset.id, ts);
+      await softDelete("debts", "id", el.dataset.id, ts, "Dipindah ke Sampah");
       closeModal();
       await refresh();
     },
@@ -600,7 +659,7 @@
           <label class="field"><span>Jatuh tempo</span><input type="date" name="due" required value="${i.due_date}"></label>
         </div>
         <label class="field"><span>Tanggal dibayar</span><input type="date" name="paid" value="${i.paid_on || ""}"></label>
-        <p class="hint">Kosongkan tanggal dibayar jika belum dibayar.</p>`,
+        <p class="hint">Kosongkan tanggal dibayar jika belum dibayar.</p><button type="button" class="btn danger sm" data-act="del-inst" data-id="${i.id}">Hapus cicilan ini</button>`,
       async (f) => {
         await run(sb.from("installments").update({ amount: money(f.amount), due_date: f.due, paid_on: f.paid || null }).eq("id", i.id), "Tersimpan");
         await refresh();
@@ -644,14 +703,16 @@
     },
     "edit-recexp"(el) {
       const e = S.recurring.find((x) => x.id === el.dataset.id);
-      openModal("Ubah pengeluaran rutin", formRec(e) + `<p class="hint">Perubahan nominal berlaku untuk bulan yang belum dibayar. Bulan yang sudah dibayar tetap.</p><button type="button" class="btn danger sm" data-act="del-recexp" data-id="${e.id}">Hapus rutin ini</button>`, async (f) => {
+      openModal("Ubah pengeluaran rutin", formRec(e) + `<p class="hint">Perubahan nominal berlaku untuk bulan yang belum dibayar. Bulan yang sudah dibayar tetap.</p><button type="button" class="btn sm" data-act="stop-rec" data-id="${e.id}" data-ym="${S.ym}">Hentikan mulai ${monthLabel(S.ym)}</button> <button type="button" class="btn danger sm" data-act="del-recexp" data-id="${e.id}">Hapus rutin ini</button>`, async (f) => {
         await run(sb.from("recurring_expenses").update(recPayload(f)).eq("id", e.id), "Tersimpan");
         await refresh();
       });
     },
     async "del-recexp"(el) {
       if (!confirmDelete("pengeluaran rutin ini beserta riwayat pembayarannya")) return;
-      await run(sb.from("recurring_expenses").delete().eq("id", el.dataset.id), "Dihapus");
+      const ts = nowIso();
+      await softDelete("recurring_payments", "expense_id", el.dataset.id, ts);
+      await softDelete("recurring_expenses", "id", el.dataset.id, ts, "Dipindah ke Sampah");
       closeModal();
       await refresh();
     },
@@ -664,11 +725,101 @@
           <label class="field"><span>Nominal bulan ini (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${p ? p.amount : e.amount}"></label>
           <label class="field"><span>Tanggal dibayar</span><input type="date" name="paid" value="${p && p.paid_on ? p.paid_on : ""}"></label>
         </div>
-        <p class="hint">Ubah nominal hanya untuk bulan ini, misalnya tagihan listrik yang berbeda tiap bulan. Kosongkan tanggal jika belum dibayar.</p>`,
+        <p class="hint">Ubah nominal hanya untuk bulan ini, misalnya tagihan listrik yang berbeda tiap bulan. Kosongkan tanggal jika belum dibayar.</p><button type="button" class="btn sm" data-act="stop-rec" data-id="${e.id}" data-ym="${ym}">Hentikan rutin mulai bulan ini</button>`,
       async (f) => {
-        await run(sb.from("recurring_payments").upsert({ expense_id: e.id, month: `${ym}-01`, amount: money(f.amount), paid_on: f.paid || null }, { onConflict: "expense_id,month" }), "Tersimpan");
+        const payload = { amount: money(f.amount), paid_on: f.paid || null };
+        if (p) await run(sb.from("recurring_payments").update(payload).eq("id", p.id), "Tersimpan");
+        else await run(sb.from("recurring_payments").insert({ expense_id: e.id, month: `${ym}-01`, ...payload }), "Tersimpan");
         await refresh();
       });
+    },
+  });
+
+  let trashCache = {};
+  const TRASH = [
+    ["salary_periods", "Gaji", (r) => `${r.label} · ${monthLabel(r.start_month.slice(0, 7))} – ${monthLabel(r.end_month.slice(0, 7))} · ${rp(r.amount)}`],
+    ["incomes", "Pemasukan", (r) => `${r.category} · ${dateLabel(r.received_on)} · ${rp(r.amount)}`],
+    ["expenses", "Pengeluaran", (r) => `${r.category}${r.note ? ` · ${r.note}` : ""} · ${dateLabel(r.spent_on)} · ${rp(r.amount)}`],
+    ["debts", "Hutang", (r) => `${r.creditor}${r.title ? ` · ${r.title}` : ""}`],
+    ["installments", "Cicilan", (r) => `${(debtById()[r.debt_id] || {}).creditor || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
+    ["recurring_expenses", "Rutin", (r) => `${r.name} · ${rp(r.amount)}/bulan`],
+  ];
+  const FORM_EXP = (e = {}) => `<label class="field"><span>Kategori</span><select name="category">${EXP_CATS.map((c) => `<option ${e.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <div class="row2">
+        <label class="field"><span>Tanggal</span><input type="date" name="date" required value="${e.spent_on || (S.ym === curYM() ? todayStr() : `${S.ym}-01`)}"></label>
+        <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${e.amount ?? ""}"></label>
+      </div>
+      <label class="field"><span>Catatan (opsional)</span><input name="note" placeholder="mis. makan siang" value="${esc(e.note || "")}"></label>`;
+  const expPayload = (f) => ({ category: f.category, spent_on: f.date, amount: money(f.amount), note: f.note.trim() || null });
+
+  Object.assign(actions, {
+    kw(el) { S.kw = el.dataset.v; render(); },
+
+    "add-exp"() {
+      openModal("Catat pengeluaran", FORM_EXP(), async (f) => {
+        await run(sb.from("expenses").insert(expPayload(f)), "Pengeluaran dicatat");
+        await refresh();
+      });
+    },
+    "edit-exp"(el) {
+      const e = S.expenses.find((x) => x.id === el.dataset.id);
+      openModal("Ubah pengeluaran", FORM_EXP(e) + `<button type="button" class="btn danger sm" data-act="del-exp" data-id="${e.id}">Hapus pengeluaran ini</button>`, async (f) => {
+        await run(sb.from("expenses").update(expPayload(f)).eq("id", e.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-exp"(el) {
+      if (!confirmDelete("pengeluaran ini")) return;
+      await softDelete("expenses", "id", el.dataset.id, nowIso(), "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+    async "del-inst"(el) {
+      if (!confirmDelete("cicilan ini")) return;
+      await softDelete("installments", "id", el.dataset.id, nowIso(), "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+    async "stop-rec"(el) {
+      const e = S.recurring.find((x) => x.id === el.dataset.id);
+      const ym = el.dataset.ym || S.ym;
+      const prev = addMonths(ym, -1);
+      if (prev < e.start_month.slice(0, 7)) {
+        if (!confirmDelete(`${e.name} (belum ada bulan sebelumnya)`)) return;
+        const ts = nowIso();
+        await softDelete("recurring_payments", "expense_id", e.id, ts);
+        await softDelete("recurring_expenses", "id", e.id, ts, "Dipindah ke Sampah");
+      } else {
+        if (!confirm(`Hentikan ${e.name} mulai ${monthLabel(ym)}? Bulan-bulan sebelumnya tetap tercatat.`)) return;
+        await run(sb.from("recurring_expenses").update({ end_month: `${prev}-01` }).eq("id", e.id), "Rutin dihentikan");
+      }
+      closeModal();
+      await refresh();
+    },
+
+    async "open-trash"() {
+      const res = await Promise.all(TRASH.map(([t]) => sb.from(t).select("*").not("deleted_at", "is", null).order("deleted_at", { ascending: false })));
+      if (res.some((r) => r.error)) { toast("Gagal memuat Sampah. Jalankan ulang supabase/schema.sql", true); return; }
+      trashCache = {};
+      const rows = [];
+      TRASH.forEach(([t, label, fmt], k) => {
+        trashCache[t] = res[k].data;
+        res[k].data
+          .filter((r) => t !== "installments" || debtById()[r.debt_id])
+          .forEach((r) => rows.push({ t, label, text: fmt(r), id: r.id, at: r.deleted_at }));
+      });
+      rows.sort((a, b) => b.at.localeCompare(a.at));
+      openModal("Sampah", rows.length ? `<div class="list">${rows.map((r) => `<div class="item"><div class="grow"><div class="t">${esc(r.text)}</div><div class="d">${r.label} · dihapus ${dateLabel(r.at.slice(0, 10))}</div></div><button class="btn sm" data-act="restore" data-table="${r.t}" data-id="${r.id}">Pulihkan</button></div>`).join("")}</div>` : `<div class="empty">Sampah kosong.</div>`, null);
+    },
+    async restore(el) {
+      const { table, id } = el.dataset;
+      const row = trashCache[table].find((r) => r.id === id);
+      const children = { debts: ["installments", "debt_id"], salary_periods: ["salary_receipts", "period_id"], recurring_expenses: ["recurring_payments", "expense_id"] }[table];
+      await run(sb.from(table).update({ deleted_at: null }).eq("id", id));
+      if (children) await run(sb.from(children[0]).update({ deleted_at: null }).eq(children[1], id).eq("deleted_at", row.deleted_at));
+      closeModal();
+      toast("Dipulihkan");
+      await refresh();
     },
   });
 
@@ -759,7 +910,7 @@
 
   $("#logout").addEventListener("click", async () => {
     await sb.auth.signOut();
-    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], incomes: [], debts: [], inst: [] });
+    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], incomes: [], debts: [], inst: [] });
     showGate();
   });
 

@@ -401,3 +401,6 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 .hero-sub b.neg { color: #ffb08f; }
 .muted.amt, .amt.muted { color: var(--muted); }
 @media (max-width: 640px) { .grid.cols2 { grid-template-columns: 1fr; } }
+.lbl-s { display: none; }
+@media (max-width: 760px) { .lbl-l { display: none; } .lbl-s { display: inline; } }
+.legend { flex-wrap: wrap; }

@@ -8,6 +8,16 @@ as $$
   select lower(coalesce(auth.jwt() ->> 'email', '')) = 'azerhafikzir@gmail.com'
 $$;
 
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
 create table if not exists public.salary_periods (
   id uuid primary key default gen_random_uuid(),
   label text not null default 'Gaji',
@@ -16,6 +26,15 @@ create table if not exists public.salary_periods (
   amount bigint not null check (amount >= 0),
   created_at timestamptz not null default now(),
   check (end_month >= start_month)
+);
+
+create table if not exists public.salary_receipts (
+  id uuid primary key default gen_random_uuid(),
+  period_id uuid not null references public.salary_periods(id) on delete cascade,
+  month date not null,
+  received_on date not null,
+  amount bigint not null check (amount >= 0),
+  created_at timestamptz not null default now()
 );
 
 create table if not exists public.incomes (
@@ -44,39 +63,6 @@ create table if not exists public.installments (
   created_at timestamptz not null default now()
 );
 
-create index if not exists installments_due_idx on public.installments (due_date);
-create index if not exists installments_debt_idx on public.installments (debt_id);
-create index if not exists incomes_date_idx on public.incomes (received_on);
-
-alter table public.salary_periods enable row level security;
-alter table public.incomes enable row level security;
-alter table public.debts enable row level security;
-alter table public.installments enable row level security;
-
-drop policy if exists owner_all on public.salary_periods;
-drop policy if exists owner_all on public.incomes;
-drop policy if exists owner_all on public.debts;
-drop policy if exists owner_all on public.installments;
-
-create policy owner_all on public.salary_periods for all to authenticated using (public.is_owner()) with check (public.is_owner());
-create policy owner_all on public.incomes for all to authenticated using (public.is_owner()) with check (public.is_owner());
-create policy owner_all on public.debts for all to authenticated using (public.is_owner()) with check (public.is_owner());
-create policy owner_all on public.installments for all to authenticated using (public.is_owner()) with check (public.is_owner());
-
-create table if not exists public.salary_receipts (
-  id uuid primary key default gen_random_uuid(),
-  period_id uuid not null references public.salary_periods(id) on delete cascade,
-  month date not null,
-  received_on date not null,
-  amount bigint not null check (amount >= 0),
-  created_at timestamptz not null default now(),
-  unique (period_id, month)
-);
-
-alter table public.salary_receipts enable row level security;
-drop policy if exists owner_all on public.salary_receipts;
-create policy owner_all on public.salary_receipts for all to authenticated using (public.is_owner()) with check (public.is_owner());
-
 create table if not exists public.recurring_expenses (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -94,13 +80,44 @@ create table if not exists public.recurring_payments (
   month date not null,
   amount bigint not null check (amount >= 0),
   paid_on date,
-  created_at timestamptz not null default now(),
-  unique (expense_id, month)
+  created_at timestamptz not null default now()
 );
 
-alter table public.recurring_expenses enable row level security;
-alter table public.recurring_payments enable row level security;
-drop policy if exists owner_all on public.recurring_expenses;
-drop policy if exists owner_all on public.recurring_payments;
-create policy owner_all on public.recurring_expenses for all to authenticated using (public.is_owner()) with check (public.is_owner());
-create policy owner_all on public.recurring_payments for all to authenticated using (public.is_owner()) with check (public.is_owner());
+create table if not exists public.expenses (
+  id uuid primary key default gen_random_uuid(),
+  spent_on date not null,
+  category text not null,
+  amount bigint not null check (amount >= 0),
+  note text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.salary_receipts drop constraint if exists salary_receipts_period_id_month_key;
+alter table public.recurring_payments drop constraint if exists recurring_payments_expense_id_month_key;
+
+do $$
+declare
+  t text;
+begin
+  foreach t in array array[
+    'salary_periods', 'salary_receipts', 'incomes', 'debts', 'installments',
+    'recurring_expenses', 'recurring_payments', 'expenses'
+  ]
+  loop
+    execute format('alter table public.%I add column if not exists updated_at timestamptz not null default now()', t);
+    execute format('alter table public.%I add column if not exists deleted_at timestamptz', t);
+    execute format('drop trigger if exists set_updated_at on public.%I', t);
+    execute format('create trigger set_updated_at before update on public.%I for each row execute function public.set_updated_at()', t);
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists owner_all on public.%I', t);
+    execute format('create policy owner_all on public.%I for all to authenticated using (public.is_owner()) with check (public.is_owner())', t);
+  end loop;
+end $$;
+
+create unique index if not exists salary_receipts_active_uq on public.salary_receipts (period_id, month) where deleted_at is null;
+create unique index if not exists recurring_payments_active_uq on public.recurring_payments (expense_id, month) where deleted_at is null;
+
+create index if not exists installments_due_idx on public.installments (due_date);
+create index if not exists installments_debt_idx on public.installments (debt_id);
+create index if not exists incomes_date_idx on public.incomes (received_on);
+create index if not exists expenses_date_idx on public.expenses (spent_on);
