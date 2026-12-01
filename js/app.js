@@ -610,7 +610,7 @@
     };
     return `<div class="page-head"><div class="ph"><small class="eyebrow">Pengaturan</small><h2>Master data</h2></div></div>
       <div class="grid cols2">${section("income", "Kategori pemasukan")}${section("expense", "Kategori pengeluaran")}</div>
-      <p class="muted" style="margin-top:16px;font-size:13px">Pemberi hutang dikelola di Kewajiban → Hutang, dan akun Pay Later di Kewajiban → Pay Later. Mengubah nama kategori ikut mengubah catatan lama yang memakainya.</p>`;
+      <p class="muted" style="margin-top:16px;font-size:13px">Pemberi hutang dan peminjam dikelola di Hutang &amp; Piutang, begitu pula akun Pay Later. Mengubah nama kategori ikut mengubah catatan lama yang memakainya.</p>`;
   }
 
   function repayRow({ r: x, loan, count }, withEdit = true, label = "") {
