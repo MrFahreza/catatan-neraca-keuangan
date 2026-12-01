@@ -35,6 +35,8 @@
     recPayments: [],
     expenses: [],
     categories: [],
+    loans: [],
+    repayments: [],
     plAccounts: [],
     plCharges: [],
     plPayments: [],
@@ -78,6 +80,13 @@
   const debtById = () => Object.fromEntries(S.debts.map((d) => [d.id, d]));
   const isLate = (i) => !i.paid_on && i.due_date < todayStr();
 
+  function repayItems(ym) {
+    const counts = {};
+    S.repayments.forEach((x) => { counts[x.loan_id] = (counts[x.loan_id] || 0) + 1; });
+    const loans = Object.fromEntries(S.loans.map((l) => [l.id, l]));
+    return S.repayments.filter((x) => x.due_date.startsWith(ym) && loans[x.loan_id]).map((x) => ({ r: x, loan: loans[x.loan_id], count: counts[x.loan_id] }));
+  }
+
   function monthSummary(ym) {
     const periods = S.salary.filter((p) => p.start_month.slice(0, 7) <= ym && p.end_month.slice(0, 7) >= ym);
     const salary = sum(periods, (p) => p.amount);
@@ -88,22 +97,27 @@
     const paid = sum(bills, (i) => i.paid_amount);
     const exps = S.expenses.filter((e) => e.spent_on.startsWith(ym));
     const spent = sum(exps, (e) => e.amount);
-    const income = salary + other;
-    const incomeReceived = salaryReceived + other;
+    const lents = S.loans.filter((l) => l.lent_on.startsWith(ym));
+    const lent = sum(lents, (l) => l.principal);
+    const repays = repayItems(ym);
+    const repay = sum(repays, (x) => x.r.amount);
+    const repayReceived = sum(repays.filter((x) => x.r.received_on), (x) => x.r.amount);
+    const income = salary + other + repay;
+    const incomeReceived = salaryReceived + other + repayReceived;
     return {
-      ym, idx: Number(ym.slice(5)) - 1, periods, salary, salaryReceived, other, income, incomeReceived,
-      pending: income - incomeReceived, bills, bill, paid, unpaid: bill - paid, exps, spent, outflow: bill + spent,
-      net: income - bill - spent, cash: incomeReceived - paid - spent,
+      ym, idx: Number(ym.slice(5)) - 1, periods, salary, salaryReceived, other, income, incomeReceived, repays, repay, repayReceived, lents, lent,
+      pending: income - incomeReceived, bills, bill, paid, unpaid: bill - paid, exps, spent, outflow: bill + spent + lent,
+      net: income - bill - spent - lent, cash: incomeReceived - paid - spent - lent,
     };
   }
 
   function yearSummary(y) {
     const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`).filter((ym) => ym >= MIN_YM).map(monthSummary);
-    const t = { income: 0, incomeReceived: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0, spent: 0, outflow: 0 };
+    const t = { income: 0, incomeReceived: 0, salary: 0, other: 0, bill: 0, paid: 0, unpaid: 0, spent: 0, outflow: 0, lent: 0, repay: 0, repayReceived: 0 };
     months.forEach((m) => { for (const k in t) t[k] += m[k]; });
     t.pending = t.income - t.incomeReceived;
-    t.net = t.income - t.bill - t.spent;
-    t.cash = t.incomeReceived - t.paid - t.spent;
+    t.net = t.income - t.bill - t.spent - t.lent;
+    t.cash = t.incomeReceived - t.paid - t.spent - t.lent;
     return { months, total: t };
   }
 
@@ -111,17 +125,18 @@
     const months = [
       curYM(),
       ...S.inst.map((i) => i.due_date), ...S.receipts.map((r) => r.month), ...S.incomes.map((i) => i.received_on),
-      ...S.expenses.map((e) => e.spent_on), ...S.plCharges.map((c) => c.bill_month), ...S.recPayments.map((p) => p.month),
+      ...S.expenses.map((e) => e.spent_on), ...S.loans.map((l) => l.lent_on), ...S.repayments.map((x) => x.due_date), ...S.plCharges.map((c) => c.bill_month), ...S.recPayments.map((p) => p.month),
     ].map((d) => d.slice(0, 7));
     const end = months.reduce((a, b) => (a > b ? a : b));
-    const t = { received: 0, billsPaid: 0, spent: 0 };
+    const t = { received: 0, billsPaid: 0, spent: 0, lent: 0 };
     for (let ym = MIN_YM; ym <= end; ym = addMonths(ym, 1)) {
       const m = monthSummary(ym);
       t.received += m.incomeReceived;
       t.billsPaid += m.paid;
       t.spent += m.spent;
+      t.lent += m.lent;
     }
-    t.balance = t.received - t.billsPaid - t.spent;
+    t.balance = t.received - t.billsPaid - t.spent - t.lent;
     return t;
   }
 
@@ -135,6 +150,8 @@
         <div><small>Tagihan dibayar</small><b class="out">${rp(b.billsPaid)}</b></div>
         <span class="op">−</span>
         <div><small>Pengeluaran lain</small><b class="out">${rp(b.spent)}</b></div>
+        <span class="op">−</span>
+        <div><small>Pinjaman diberikan</small><b class="out">${rp(b.lent)}</b></div>
       </div>
     </div>`;
   }
@@ -174,7 +191,7 @@
 
   async function loadAll() {
     const live = (t) => sb.from(t).select("*").is("deleted_at", null);
-    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories] = await Promise.all([
+    const [salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories, loans, repayments] = await Promise.all([
       run(live("salary_periods").order("start_month")),
       run(live("salary_receipts")),
       run(live("incomes").order("received_on", { ascending: false })),
@@ -187,8 +204,10 @@
       run(live("paylater_charges")),
       run(live("paylater_payments")),
       run(live("categories").order("name")),
+      run(live("loans_given").order("lent_on")),
+      run(live("loan_repayments").order("due_date")),
     ]);
-    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories });
+    Object.assign(S, { salary, receipts, incomes, expenses, debts, inst, recurring, recPayments, plAccounts, plCharges, plPayments, categories, loans, repayments });
   }
 
   async function refresh() { await loadAll(); render(); }
@@ -204,29 +223,39 @@
     return all.map((n) => `<option ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("");
   }
 
-  function uniqueCreditors() {
+  function uniqueNames(list) {
     const seen = new Map();
-    S.debts.forEach((d) => { const k = d.creditor.trim().toLowerCase(); if (!seen.has(k)) seen.set(k, d.creditor.trim()); });
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+    list.forEach((n) => { const k = n.trim().toLowerCase(); if (!seen.has(k)) seen.set(k, n.trim()); });
+    return [...seen.values()].sort((x, y) => x.localeCompare(y));
   }
 
-  function creditorField(selected = "") {
-    const names = uniqueCreditors();
-    if (!names.length) return `<label class="field"><span>Pemberi hutang</span><input name="creditor_new" required placeholder="mis. Kredit Pintar"></label>`;
+  const PERSON = {
+    creditor: { label: "Pemberi hutang", ph: "mis. Kredit Pintar", names: () => uniqueNames(S.debts.map((d) => d.creditor)) },
+    borrower: { label: "Peminjam", ph: "mis. Budi", names: () => uniqueNames(S.loans.map((l) => l.borrower)) },
+  };
+
+  function personField(kind, selected = "") {
+    const cfg = PERSON[kind];
+    const names = cfg.names();
+    if (!names.length) return `<label class="field"><span>${cfg.label}</span><input name="${kind}_new" required placeholder="${cfg.ph}"></label>`;
     const current = names.find((n) => n.toLowerCase() === selected.trim().toLowerCase());
-    return `<label class="field"><span>Pemberi hutang</span><select name="creditor_sel" required data-creditor>
-        <option value="" disabled ${current ? "" : "selected"}>Pilih pemberi hutang…</option>
+    return `<label class="field"><span>${cfg.label}</span><select name="${kind}_sel" required data-person>
+        <option value="" disabled ${current ? "" : "selected"}>Pilih ${cfg.label.toLowerCase()}…</option>
         ${names.map((n) => `<option value="${esc(n)}" ${n === current ? "selected" : ""}>${esc(n)}</option>`).join("")}
-        <option value="__new__">＋ Pemberi hutang baru…</option>
+        <option value="__new__">＋ ${cfg.label} baru…</option>
       </select></label>
-      <label class="field" data-new-creditor hidden><span>Nama pemberi hutang baru</span><input name="creditor_new" placeholder="mis. Kredit Pintar"></label>`;
+      <label class="field" data-new-person hidden><span>Nama ${cfg.label.toLowerCase()} baru</span><input name="${kind}_new" placeholder="${cfg.ph}"></label>`;
   }
 
-  function resolveCreditor(f) {
-    const picked = f.creditor_sel && f.creditor_sel !== "__new__" ? f.creditor_sel : (f.creditor_new || "").trim();
-    if (!picked) { toast("Isi nama pemberi hutang", true); throw new Error("creditor"); }
-    return uniqueCreditors().find((n) => n.toLowerCase() === picked.toLowerCase()) || picked;
+  function resolvePerson(kind, f) {
+    const sel = f[`${kind}_sel`];
+    const picked = sel && sel !== "__new__" ? sel : (f[`${kind}_new`] || "").trim();
+    if (!picked) { toast(`Isi nama ${PERSON[kind].label.toLowerCase()}`, true); throw new Error("person"); }
+    return PERSON[kind].names().find((n) => n.toLowerCase() === picked.toLowerCase()) || picked;
   }
+
+  const creditorField = (selected = "") => personField("creditor", selected);
+  const resolveCreditor = (f) => resolvePerson("creditor", f);
 
   function dayOptions(ym, selected) {
     const n = ym ? daysIn(ym) : 31;
@@ -255,8 +284,8 @@
       const monthInput = $(`[name="${sel.dataset.monthField}"]`, modal);
       if (monthInput) monthInput.addEventListener("change", () => { if (monthInput.value) sel.innerHTML = dayOptions(monthInput.value, sel.value); });
     });
-    $$("select[data-creditor]", modal).forEach((sel) => {
-      const box = $("[data-new-creditor]", modal);
+    $$("select[data-person]", modal).forEach((sel) => {
+      const box = $("[data-new-person]", modal);
       const input = $("input", box);
       sel.addEventListener("change", () => {
         const isNew = sel.value === "__new__";
@@ -360,6 +389,7 @@
           <span><small>Belum diterima</small><b>${rp(t.pending)}</b></span>
           <span><small>Belum dibayar</small><b>${rp(t.unpaid)}</b></span>
           <span><small>Pengeluaran lain</small><b>${rp(t.spent)}</b></span>
+          <span><small>Pinjaman diberikan</small><b>${rp(t.lent)}</b></span>
         </div>
       </div>
       <div class="ring" title="${rp(t.paid)} dari ${rp(t.bill)} tagihan sudah dibayar">
@@ -400,12 +430,13 @@
       const m = monthSummary(S.ym);
       const bills = [...m.bills].sort((a, b) => a.due_date.localeCompare(b.due_date));
       const unpaidN = bills.filter((b) => !b.paid_on).length;
+      const pivCard = m.repays.length || m.lents.length ? `<div class="card"><h3>Piutang bulan ini</h3>${m.repays.length ? `<div class="list">${m.repays.map((x) => repayRow(x, false)).join("")}</div>` : ""}${m.lents.length ? `<div class="list">${m.lents.map((l) => lentRow(l)).join("")}</div>` : ""}</div>` : "";
       const expCard = `<div class="card"><h3>Pengeluaran lain</h3>${m.exps.length ? `<div class="list">${[...m.exps].sort((a, b) => b.spent_on.localeCompare(a.spent_on)).slice(0, 5).map((e) => expRow(e, false)).join("")}</div>
         <div class="balance"><span class="muted">${m.exps.length} transaksi</span><span class="serif out" style="font-size:18px">${rp(m.spent)}</span></div>` : `<div class="empty">Belum ada pengeluaran lain bulan ini.</div>`}</div>`;
       return head + strip + heroHtml(m, `Realisasi · ${monthLabel(S.ym)}`) +
         statCards(m, { billNote: `${bills.length} tagihan`, unpaidNote: `${unpaidN} belum dibayar` }) +
         `<div class="grid main" style="margin-top:14px">
-          <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>${expCard}</div>
+          <div class="grid">${m.periods.length ? `<div class="card"><h3>Gaji bulan ini</h3><div class="list">${m.periods.map((p) => salaryRow(p, S.ym)).join("")}</div></div>` : ""}${pivCard}<div class="card"><h3>Tagihan bulan ini</h3>${bills.length ? `<div class="list">${bills.map((b) => billRow(b)).join("")}</div>` : `<div class="empty">Tidak ada tagihan di bulan ini.</div>`}</div>${expCard}</div>
           <div class="grid">
             <div class="card"><h3>Tahun ${ys.months[0].ym.slice(0, 4)}</h3>${chartHtml(ys.months, selIdx)}</div>
             <div class="card stat"><div class="k"><i class="dot out"></i>Total sisa hutang</div><div class="v">${rp(outstanding)}</div><div class="s">${activePlans} cicilan aktif · seluruh periode</div></div>
@@ -421,6 +452,7 @@
       byCreditor[i.group].paid += i.paid_amount;
     });
     if (t.spent) byCreditor["Pengeluaran lain"] = { bill: t.spent, paid: t.spent };
+    if (t.lent) byCreditor["Pinjaman diberikan"] = { bill: t.lent, paid: t.lent };
     const rows = Object.entries(byCreditor).sort((a, b) => b[1].bill - a[1].bill);
     const maxC = Math.max(1, ...rows.map((r) => r[1].bill));
     return head + strip + heroHtml(t, `Realisasi · tahun ${S.year}`) +
@@ -443,7 +475,7 @@
     let acc = 0;
     const body = ys.months.map((x) => {
       acc += x.cash;
-      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.incomeReceived)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.spent)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td class="${x.cash < 0 ? "out" : ""}">${rp(x.cash)}</td><td>${rp(acc)}</td></tr>`;
+      return `<tr class="${x.ym === S.ym ? "sel" : ""}"><td>${MONTHS[x.idx]}</td><td>${rp(x.income)}</td><td>${rp(x.incomeReceived)}</td><td>${rp(x.bill)}</td><td>${rp(x.paid)}</td><td>${rp(x.spent + x.lent)}</td><td class="${x.net < 0 ? "out" : "in"}">${rp(x.net)}</td><td class="${x.cash < 0 ? "out" : ""}">${rp(x.cash)}</td><td>${rp(acc)}</td></tr>`;
     }).join("");
     const t = ys.total;
 
@@ -452,16 +484,18 @@
         <div class="card"><h3>Pemasukan</h3><div class="list">
           ${m.periods.map((p) => salaryRow(p, S.ym)).join("")}
           ${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div></div>`).join("")}
-          ${!m.periods.length && !incomes.length ? `<div class="empty">Belum ada pemasukan.</div>` : ""}
+          ${m.repays.map((x) => repayRow(x, false)).join("")}
+          ${!m.periods.length && !incomes.length && !m.repays.length ? `<div class="empty">Belum ada pemasukan.</div>` : ""}
         </div>
         <div class="total"><span>Prediksi pemasukan</span><span class="serif">${rp(m.income)}</span></div>
         <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah diterima</span><span class="serif in">${rp(m.incomeReceived)}</span></div></div>
         <div class="card"><h3>Kewajiban &amp; pengeluaran</h3><div class="list">
-          ${bills.map((b) => billRow(b, false)).join("")}${m.exps.map((e) => expRow(e, false)).join("")}${!bills.length && !m.exps.length ? `<div class="empty">Tidak ada tagihan.</div>` : ""}
+          ${bills.map((b) => billRow(b, false)).join("")}${m.exps.map((e) => expRow(e, false)).join("")}${m.lents.map((l) => lentRow(l)).join("")}${!bills.length && !m.exps.length && !m.lents.length ? `<div class="empty">Tidak ada tagihan.</div>` : ""}
         </div>
         <div class="total"><span>Total tagihan</span><span class="serif">${rp(m.bill)}</span></div>
         <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Sudah dibayar</span><span class="serif out">${rp(m.paid)}</span></div>
-        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Pengeluaran lain</span><span class="serif out">${rp(m.spent)}</span></div></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Pengeluaran lain</span><span class="serif out">${rp(m.spent)}</span></div>
+        <div class="total" style="border-top:0;margin-top:2px;padding-top:2px"><span>Pinjaman diberikan</span><span class="serif out">${rp(m.lent)}</span></div></div>
       </div>
       <div class="grid cols2" style="margin-top:14px">
         <div class="card stat"><div class="k"><i class="dot gold"></i>Prediksi neraca ${monthLabel(S.ym)}</div>
@@ -472,9 +506,9 @@
           <div class="s">Yang sudah diterima − tagihan terbayar − pengeluaran</div></div>
       </div>
       <div class="card" style="margin-top:14px"><h3>Rekap tahun ${y}</h3><div class="tbl-wrap"><table>
-        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Diterima</th><th>Tagihan</th><th>Dibayar</th><th>Pengeluaran</th><th>Prediksi</th><th>Realisasi</th><th>Kas kumulatif</th></tr></thead>
+        <thead><tr><th>Bulan</th><th>Pemasukan</th><th>Diterima</th><th>Tagihan</th><th>Dibayar</th><th>Pengeluaran &amp; pinjaman</th><th>Prediksi</th><th>Realisasi</th><th>Kas kumulatif</th></tr></thead>
         <tbody>${body}</tbody>
-        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.incomeReceived)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.spent)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td><td>${rp(acc)}</td></tr></tfoot>
+        <tfoot><tr><td>Total</td><td>${rp(t.income)}</td><td>${rp(t.incomeReceived)}</td><td>${rp(t.bill)}</td><td>${rp(t.paid)}</td><td>${rp(t.spent + t.lent)}</td><td>${rp(t.net)}</td><td>${rp(t.cash)}</td><td>${rp(acc)}</td></tr></tfoot>
       </table></div></div>`;
   }
 
@@ -579,10 +613,53 @@
       <p class="muted" style="margin-top:16px;font-size:13px">Pemberi hutang dikelola di Kewajiban → Hutang, dan akun Pay Later di Kewajiban → Pay Later. Mengubah nama kategori ikut mengubah catatan lama yang memakainya.</p>`;
   }
 
+  function repayRow({ r: x, loan, count }, withEdit = true, label = "") {
+    const late = !x.received_on && x.due_date < todayStr();
+    return `<div class="item ${x.received_on ? "got" : ""}">
+      <button class="check ${x.received_on ? "on" : ""}" data-act="toggle-repay" data-id="${x.id}" aria-label="${x.received_on ? "Tandai belum diterima" : "Tandai sudah diterima"}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+      <div class="grow"><div class="t">${label || `Piutang · ${esc(loan.borrower)}${loan.title ? ` · ${esc(loan.title)}` : ""}`}</div>
+        <div class="d">Cicilan ${x.seq}/${count} · jatuh tempo ${dateLabel(x.due_date)}${x.received_on ? ` · diterima ${dateLabel(x.received_on)}` : ""}</div></div>
+      ${x.received_on ? "" : late ? `<span class="pill out">Lewat tempo</span>` : `<span class="pill warn">Menunggu</span>`}
+      <div class="amt ${x.received_on ? "in" : ""}">${rp(x.amount)}</div>
+      ${withEdit ? `<button class="icon-btn" data-act="edit-repay" data-id="${x.id}" aria-label="Ubah">⋯</button>` : ""}
+    </div>`;
+  }
+
+  const lentRow = (l) => `<div class="item"><div class="grow"><div class="t">Pinjaman ke ${esc(l.borrower)}${l.title ? ` · ${esc(l.title)}` : ""}</div><div class="d">${dateLabel(l.lent_on)} · pinjaman diberikan</div></div><div class="amt">${rp(l.principal)}</div></div>`;
+
+  function loanStats(loanId) {
+    const list = S.repayments.filter((x) => x.loan_id === loanId).sort((a, b) => a.seq - b.seq);
+    const got = list.filter((x) => x.received_on);
+    return { list, count: list.length, gotN: got.length, total: sum(list, (x) => x.amount), received: sum(got, (x) => x.amount), done: list.length > 0 && got.length === list.length };
+  }
+
+  function viewPiutang() {
+    const groups = {};
+    S.loans.forEach((l) => { (groups[l.borrower.trim().toLowerCase()] ??= []).push(l); });
+    const names = Object.keys(groups).sort();
+    const waiting = sum(S.repayments.filter((x) => !x.received_on), (x) => x.amount);
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Piutang</h2></div><div class="controls"><span class="muted">Belum diterima <b class="serif in">${rp(waiting)}</b></span><button class="btn primary" data-act="add-loan">+ Beri pinjaman</button></div></div>
+      ${names.length ? names.map((n) => {
+        const plans = groups[n].map((l) => ({ l, s: loanStats(l.id) }));
+        const total = sum(plans, (p) => p.s.total);
+        const received = sum(plans, (p) => p.s.received);
+        return `<section class="creditor"><header><h3>${esc(groups[n][0].borrower.trim())}</h3><span class="muted">Belum diterima <b class="serif">${rp(total - received)}</b> dari ${rp(total)}</span></header>
+          ${plans.map(({ l, s: st }) => `<div class="card plan">
+            <div class="plan-top"><div><div class="t">${esc(l.title || "Pinjaman")}</div>
+              <div class="muted" style="font-size:13px">Diberikan ${dateLabel(l.lent_on)} · ${st.count} cicilan</div></div>
+              <div>${st.done ? `<span class="pill in">LUNAS</span>` : `<span class="pill warn">${st.gotN}/${st.count} diterima</span>`}
+              <button class="icon-btn" data-act="edit-loan" data-id="${l.id}" aria-label="Ubah">⋯</button></div></div>
+            <div class="plan-meta"><div>Dipinjamkan<b>${rp(l.principal)}</b></div><div>Akan kembali<b>${rp(st.total)}</b></div><div>Diterima<b class="in">${rp(st.received)}</b></div><div>Sisa<b class="out">${rp(st.total - st.received)}</b></div></div>
+            <div class="progress"><i style="width:${st.count ? (st.gotN / st.count) * 100 : 0}%"></i></div>
+            <details class="plan-list" data-id="${l.id}"><summary>Daftar cicilan</summary><div class="list">${st.list.map((x) => repayRow({ r: x, loan: l, count: st.count }, true, esc(l.title || "Cicilan"))).join("")}</div></details>
+          </div>`).join("")}</section>`;
+      }).join("") : `<div class="card"><div class="empty">Belum ada pinjaman yang Anda berikan. Catat pinjaman ke teman atau keluarga di sini, lengkap dengan jadwal pengembaliannya.</div></div>`}`;
+  }
+
   function viewKewajiban() {
     const seg = (v, label) => `<button data-act="kw" data-v="${v}" class="${S.kw === v ? "active" : ""}">${label}</button>`;
-    const body = { rutin: viewRutin, paylater: viewPayLater }[S.kw] || viewHutang;
-    return `<div class="seg" style="margin-bottom:18px">${seg("hutang", "Hutang")}${seg("rutin", "Rutin bulanan")}${seg("paylater", "Pay Later")}</div>${body()}`;
+    const body = { rutin: viewRutin, paylater: viewPayLater, piutang: viewPiutang }[S.kw] || viewHutang;
+    return `<div class="seg" style="margin-bottom:18px">${seg("hutang", "Hutang")}${seg("rutin", "Rutin bulanan")}${seg("paylater", "Pay Later")}${seg("piutang", "Piutang")}</div>${body()}`;
   }
 
   function viewRutin() {
@@ -1009,6 +1086,98 @@
     },
   });
 
+  const loanForm = (l = {}) => `${personField("borrower", l.borrower || "")}
+      <label class="field"><span>Keterangan (opsional)</span><input name="title" placeholder="mis. Pinjaman darurat" value="${esc(l.title || "")}"></label>
+      <div class="row2">
+        <label class="field"><span>Jumlah dipinjamkan (Rp)</span><input name="principal" data-money inputmode="numeric" required value="${l.principal ?? ""}"></label>
+        <label class="field"><span>Tanggal diberikan</span><input type="date" name="lent_on" required value="${l.lent_on || todayStr()}"></label>
+      </div>`;
+
+  Object.assign(actions, {
+    "add-loan"() {
+      const startDefault = addMonths(curYM(), 1);
+      openModal("Beri pinjaman", `${loanForm()}
+        <h4>Jadwal pengembalian</h4>
+        <div class="row2">
+          <label class="field"><span>Jumlah cicilan (kali)</span><input type="number" name="count" min="1" max="120" required value="1"></label>
+          <label class="field"><span>Nominal per cicilan (Rp)</span><input name="per" data-money inputmode="numeric" required></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${startDefault}"></label>
+          <label class="field"><span>Tanggal jatuh tempo</span>${daySelect("day", startDefault, 25, "start")}</label>
+        </div>
+        <p class="hint">Nominal per cicilan terisi otomatis dari jumlah pinjaman dibagi jumlah cicilan, dan bisa diubah (mis. jika ada tambahan). Pinjaman langsung mengurangi saldo pada tanggal diberikan. Tiap cicilan yang diterima menambah saldo.</p>`,
+      async (f) => {
+        const count = Math.max(1, Number(f.count) || 1);
+        const loan = await run(sb.from("loans_given").insert({ borrower: resolvePerson("borrower", f), title: f.title.trim() || null, principal: money(f.principal), lent_on: f.lent_on }).select().single());
+        const day = dayValue(f.day);
+        const rows = Array.from({ length: count }, (_, k) => ({ loan_id: loan.id, seq: k + 1, due_date: dueDateFor(addMonths(f.start, k), day), amount: money(f.per) }));
+        const { error } = await sb.from("loan_repayments").insert(rows);
+        if (error) { await sb.from("loans_given").delete().eq("id", loan.id); toast(error.message, true); throw error; }
+        toast(`Pinjaman dicatat, ${count} cicilan dijadwalkan`);
+        await refresh();
+      });
+      const pr = $('[name="principal"]', modal);
+      const cnt = $('[name="count"]', modal);
+      const per = $('[name="per"]', modal);
+      let auto = true;
+      per.addEventListener("input", () => { auto = false; });
+      const calc = () => {
+        if (!auto) return;
+        const p = money(pr.value);
+        const c = Math.max(1, Number(cnt.value) || 1);
+        per.value = p ? Math.ceil(p / c).toLocaleString("id-ID") : "";
+      };
+      pr.addEventListener("input", calc);
+      cnt.addEventListener("input", calc);
+    },
+    "edit-loan"(el) {
+      const l = S.loans.find((x) => x.id === el.dataset.id);
+      openModal("Ubah pinjaman", `${loanForm(l)}<p class="hint">Jadwal cicilan diubah satu per satu lewat ⋯ di daftar cicilan.</p><button type="button" class="btn danger sm" data-act="del-loan" data-id="${l.id}">Hapus pinjaman beserta cicilannya</button>`, async (f) => {
+        await run(sb.from("loans_given").update({ borrower: resolvePerson("borrower", f), title: f.title.trim() || null, principal: money(f.principal), lent_on: f.lent_on }).eq("id", l.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-loan"(el) {
+      if (!confirmDelete("pinjaman ini beserta seluruh cicilannya")) return;
+      const ts = nowIso();
+      await softDelete("loan_repayments", "loan_id", el.dataset.id, ts);
+      await softDelete("loans_given", "id", el.dataset.id, ts, "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+    async "toggle-repay"(el) {
+      const x = S.repayments.find((v) => v.id === el.dataset.id);
+      const prev = x.received_on;
+      x.received_on = prev ? null : todayStr();
+      render();
+      const { error } = await sb.from("loan_repayments").update({ received_on: x.received_on }).eq("id", x.id);
+      if (error) { x.received_on = prev; render(); toast(error.message, true); }
+    },
+    "edit-repay"(el) {
+      const x = S.repayments.find((v) => v.id === el.dataset.id);
+      const loan = S.loans.find((l) => l.id === x.loan_id);
+      openModal(`${loan.borrower} · cicilan ${x.seq}`, `
+        <div class="row2">
+          <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${x.amount}"></label>
+          <label class="field"><span>Jatuh tempo</span><input type="date" name="due" required value="${x.due_date}"></label>
+        </div>
+        <label class="field"><span>Tanggal diterima</span><input type="date" name="got" value="${x.received_on || ""}"></label>
+        <p class="hint">Kosongkan tanggal diterima jika belum diterima.</p>
+        <button type="button" class="btn danger sm" data-act="del-repay" data-id="${x.id}">Hapus cicilan ini</button>`,
+      async (f) => {
+        await run(sb.from("loan_repayments").update({ amount: money(f.amount), due_date: f.due, received_on: f.got || null }).eq("id", x.id), "Tersimpan");
+        await refresh();
+      });
+    },
+    async "del-repay"(el) {
+      if (!confirmDelete("cicilan ini")) return;
+      await softDelete("loan_repayments", "id", el.dataset.id, nowIso(), "Dipindah ke Sampah");
+      closeModal();
+      await refresh();
+    },
+  });
+
   let trashCache = {};
   const TRASH = [
     ["salary_periods", "Gaji", (r) => `${r.label} · ${monthLabel(r.start_month.slice(0, 7))} – ${monthLabel(r.end_month.slice(0, 7))} · ${rp(r.amount)}`],
@@ -1018,6 +1187,8 @@
     ["installments", "Cicilan", (r) => `${(debtById()[r.debt_id] || {}).creditor || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
     ["recurring_expenses", "Rutin", (r) => `${r.name} · ${rp(r.amount)}/bulan`],
     ["categories", "Kategori", (r) => `${r.type === "income" ? "Pemasukan" : "Pengeluaran"} · ${r.name}`],
+    ["loans_given", "Piutang", (r) => `${r.borrower}${r.title ? ` · ${r.title}` : ""} · ${rp(r.principal)}`],
+    ["loan_repayments", "Cicilan piutang", (r) => `${(S.loans.find((l) => l.id === r.loan_id) || {}).borrower || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
     ["paylater_accounts", "Pay Later", (r) => `${r.name} · jatuh tempo tgl ${r.due_day}`],
     ["paylater_charges", "Transaksi Pay Later", (r) => `${(S.plAccounts.find((a) => a.id === r.account_id) || {}).name || "-"} · ${r.note || "Transaksi"} · ${dateLabel(r.charged_on)} · ${rp(r.amount)}`],
   ];
@@ -1082,7 +1253,7 @@
       TRASH.forEach(([t, label, fmt], k) => {
         trashCache[t] = res[k].data;
         res[k].data
-          .filter((r) => (t !== "installments" || debtById()[r.debt_id]) && (t !== "paylater_charges" || S.plAccounts.some((a) => a.id === r.account_id)))
+          .filter((r) => (t !== "installments" || debtById()[r.debt_id]) && (t !== "paylater_charges" || S.plAccounts.some((a) => a.id === r.account_id)) && (t !== "loan_repayments" || S.loans.some((l) => l.id === r.loan_id)))
           .forEach((r) => rows.push({ t, label, text: fmt(r), id: r.id, at: r.deleted_at }));
       });
       rows.sort((a, b) => b.at.localeCompare(a.at));
@@ -1093,6 +1264,7 @@
       const row = trashCache[table].find((r) => r.id === id);
       const children = {
         debts: [["installments", "debt_id"]],
+        loans_given: [["loan_repayments", "loan_id"]],
         salary_periods: [["salary_receipts", "period_id"]],
         recurring_expenses: [["recurring_payments", "expense_id"]],
         paylater_accounts: [["paylater_charges", "account_id"], ["paylater_payments", "account_id"]],
@@ -1192,7 +1364,7 @@
 
   $("#logout").addEventListener("click", async () => {
     await sb.auth.signOut();
-    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], plAccounts: [], plCharges: [], plPayments: [], categories: [], incomes: [], debts: [], inst: [] });
+    Object.assign(S, { salary: [], receipts: [], recurring: [], recPayments: [], expenses: [], plAccounts: [], plCharges: [], plPayments: [], categories: [], loans: [], repayments: [], incomes: [], debts: [], inst: [] });
     showGate();
   });
 

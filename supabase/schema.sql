@@ -99,6 +99,25 @@ create table if not exists public.categories (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.loans_given (
+  id uuid primary key default gen_random_uuid(),
+  borrower text not null,
+  title text,
+  principal bigint not null check (principal >= 0),
+  lent_on date not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.loan_repayments (
+  id uuid primary key default gen_random_uuid(),
+  loan_id uuid not null references public.loans_given(id) on delete cascade,
+  seq int not null check (seq >= 1),
+  due_date date not null,
+  amount bigint not null check (amount >= 0),
+  received_on date,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.paylater_accounts (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -139,7 +158,8 @@ begin
   foreach t in array array[
     'salary_periods', 'salary_receipts', 'incomes', 'debts', 'installments',
     'recurring_expenses', 'recurring_payments', 'expenses',
-    'paylater_accounts', 'paylater_charges', 'paylater_payments', 'categories'
+    'paylater_accounts', 'paylater_charges', 'paylater_payments', 'categories',
+    'loans_given', 'loan_repayments'
   ]
   loop
     execute format('alter table public.%I add column if not exists updated_at timestamptz not null default now()', t);
@@ -167,6 +187,9 @@ where not exists (select 1 from public.categories where type = 'income');
 insert into public.categories (type, name)
 select 'expense', n from unnest(array['Makan', 'Transport', 'Belanja', 'Kesehatan', 'Hiburan', 'Pendidikan', 'Lainnya']) as n
 where not exists (select 1 from public.categories where type = 'expense');
+
+create index if not exists loan_repayments_due_idx on public.loan_repayments (due_date);
+create index if not exists loan_repayments_loan_idx on public.loan_repayments (loan_id);
 
 create index if not exists installments_due_idx on public.installments (due_date);
 create index if not exists installments_debt_idx on public.installments (debt_id);
