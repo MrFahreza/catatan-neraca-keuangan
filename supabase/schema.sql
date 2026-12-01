@@ -111,8 +111,8 @@ create table if not exists public.loans_given (
 create table if not exists public.loan_repayments (
   id uuid primary key default gen_random_uuid(),
   loan_id uuid not null references public.loans_given(id) on delete cascade,
-  seq int not null check (seq >= 1),
-  due_date date not null,
+  seq int check (seq >= 1),
+  due_date date,
   amount bigint not null check (amount >= 0),
   received_on date,
   created_at timestamptz not null default now()
@@ -148,6 +148,8 @@ create table if not exists public.paylater_payments (
 alter table public.paylater_payments alter column paid_on drop not null;
 alter table public.paylater_payments add column if not exists due_day int check (due_day between 1 and 31);
 
+alter table public.loan_repayments alter column seq drop not null;
+alter table public.loan_repayments alter column due_date drop not null;
 alter table public.salary_receipts drop constraint if exists salary_receipts_period_id_month_key;
 alter table public.recurring_payments drop constraint if exists recurring_payments_expense_id_month_key;
 

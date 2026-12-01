@@ -81,10 +81,8 @@
   const isLate = (i) => !i.paid_on && i.due_date < todayStr();
 
   function repayItems(ym) {
-    const counts = {};
-    S.repayments.forEach((x) => { counts[x.loan_id] = (counts[x.loan_id] || 0) + 1; });
     const loans = Object.fromEntries(S.loans.map((l) => [l.id, l]));
-    return S.repayments.filter((x) => x.due_date.startsWith(ym) && loans[x.loan_id]).map((x) => ({ r: x, loan: loans[x.loan_id], count: counts[x.loan_id] }));
+    return S.repayments.filter((x) => x.received_on && x.received_on.startsWith(ym) && loans[x.loan_id]).map((x) => ({ r: x, loan: loans[x.loan_id] }));
   }
 
   function monthSummary(ym) {
@@ -125,7 +123,7 @@
     const months = [
       curYM(),
       ...S.inst.map((i) => i.due_date), ...S.receipts.map((r) => r.month), ...S.incomes.map((i) => i.received_on),
-      ...S.expenses.map((e) => e.spent_on), ...S.loans.map((l) => l.lent_on), ...S.repayments.map((x) => x.due_date), ...S.plCharges.map((c) => c.bill_month), ...S.recPayments.map((p) => p.month),
+      ...S.expenses.map((e) => e.spent_on), ...S.loans.map((l) => l.lent_on), ...S.repayments.map((x) => x.received_on).filter(Boolean), ...S.plCharges.map((c) => c.bill_month), ...S.recPayments.map((p) => p.month),
     ].map((d) => d.slice(0, 7));
     const end = months.reduce((a, b) => (a > b ? a : b));
     const t = { received: 0, billsPaid: 0, spent: 0, lent: 0 };
@@ -269,12 +267,95 @@
   const daySelect = (name, ym, selected, monthField) => `<select name="${name}" ${monthField ? `data-month-field="${monthField}"` : ""}>${dayOptions(ym, selected)}</select>`;
   const dayValue = (v) => (v ? Number(v) : 31);
 
+  const toIdDate = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : ""; };
+  function fromIdDate(t) {
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(t);
+    if (!m) return "";
+    const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+    if (mo < 1 || mo > 12 || y < 2000 || y > 2100 || d < 1 || d > daysIn(`${y}-${pad(mo)}`)) return "";
+    return `${y}-${pad(mo)}-${pad(d)}`;
+  }
+
+  function enhanceDate(input) {
+    const original = input.value;
+    input.type = "hidden";
+    input.dataset.dp = "1";
+    input.dataset.req = input.required ? "1" : "0";
+    const wrap = document.createElement("div");
+    wrap.className = "dp-date";
+    wrap.innerHTML = `<input type="text" class="dp-text" inputmode="numeric" maxlength="10" placeholder="hh/bb/tttt" autocomplete="off"><button type="button" class="dp-cal" tabindex="-1" aria-label="Pilih dari kalender"><svg viewBox="0 0 24 24"><path d="M4 7h16v13H4zM4 11h16M8 3v4M16 3v4"/></svg></button><input type="date" class="dp-native" tabindex="-1" aria-hidden="true">`;
+    input.after(wrap);
+    const text = $(".dp-text", wrap);
+    const native = $(".dp-native", wrap);
+    const fire = () => input.dispatchEvent(new Event("change", { bubbles: true }));
+    const set = (iso) => { input.value = iso || ""; text.value = toIdDate(iso); native.value = iso || ""; text.classList.remove("bad"); };
+    text.addEventListener("input", () => {
+      const d = text.value.replace(/\D/g, "").slice(0, 8);
+      const out = d.length > 4 ? `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}` : d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d;
+      text.value = out;
+      const iso = fromIdDate(out);
+      input.value = iso;
+      native.value = iso;
+      text.classList.toggle("bad", out.length === 10 && !iso);
+      if (iso || !out) fire();
+    });
+    $(".dp-cal", wrap).addEventListener("click", () => {
+      native.value = input.value;
+      if (native.showPicker) native.showPicker(); else native.focus();
+    });
+    native.addEventListener("change", () => { set(native.value); fire(); });
+    input._dp = { set };
+    set(original);
+  }
+
+  function enhanceMonth(input) {
+    const required = input.required;
+    const original = input.value;
+    input.type = "hidden";
+    input.dataset.dp = "1";
+    input.dataset.req = required ? "1" : "0";
+    const nowY = new Date().getFullYear();
+    const wrap = document.createElement("div");
+    wrap.className = "dp-month";
+    wrap.innerHTML = `<select class="dp-m">${required ? "" : `<option value="">—</option>`}${MONTHS.map((n, i) => `<option value="${pad(i + 1)}">${n}</option>`).join("")}</select><select class="dp-y"></select>`;
+    input.after(wrap);
+    const mSel = $(".dp-m", wrap);
+    const ySel = $(".dp-y", wrap);
+    const fillYears = (y) => {
+      const from = Math.min(nowY - 1, y || nowY);
+      const to = Math.max(nowY + 10, y || nowY);
+      ySel.innerHTML = (required ? "" : `<option value="">—</option>`) + Array.from({ length: to - from + 1 }, (_, i) => `<option value="${from + i}">${from + i}</option>`).join("");
+    };
+    const read = () => (mSel.value && ySel.value ? `${ySel.value}-${mSel.value}` : "");
+    const set = (v) => {
+      const m = /^(\d{4})-(\d{2})/.exec(v || "");
+      fillYears(m ? Number(m[1]) : null);
+      mSel.value = m ? m[2] : required ? pad(new Date().getMonth() + 1) : "";
+      ySel.value = m ? m[1] : required ? String(nowY) : "";
+      input.value = read();
+    };
+    [mSel, ySel].forEach((sel) => sel.addEventListener("change", () => {
+      if (mSel.value && !ySel.value) ySel.value = String(nowY);
+      if (ySel.value && !mSel.value) mSel.value = "01";
+      input.value = read();
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }));
+    input._dp = { set };
+    set(original);
+  }
+
+  function enhancePickers(root) {
+    $$('input[type="date"]', root).forEach(enhanceDate);
+    $$('input[type="month"]', root).forEach(enhanceMonth);
+  }
+
   function openModal(title, body, onSubmit, submitLabel = "Simpan") {
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = body;
     $("#modal-submit").textContent = submitLabel;
     $("#modal-submit").hidden = !onSubmit;
     modalSubmit = onSubmit;
+    enhancePickers(modal);
     $$("[data-money]", modal).forEach((el) => {
       const fmt = () => { const d = el.value.replace(/\D/g, ""); el.value = d ? Number(d).toLocaleString("id-ID") : ""; };
       el.addEventListener("input", fmt);
@@ -295,7 +376,7 @@
       });
     });
     if (!modal.open) modal.showModal();
-    const first = $("input, select", modal);
+    const first = $('input:not([type="hidden"]), select', modal);
     if (first) first.focus();
   }
 
@@ -305,6 +386,13 @@
   $("#modal-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!modalSubmit) return;
+    const missing = $$('input[data-dp="1"][data-req="1"]', modal).find((i) => !i.value);
+    if (missing) {
+      toast("Isi tanggal dengan format hari/bulan/tahun yang valid, mis. 25/12/2026", true);
+      const t = $(".dp-text", missing.parentElement);
+      if (t) t.focus();
+      return;
+    }
     const btn = $("#modal-submit");
     btn.disabled = true;
     try {
@@ -613,47 +701,45 @@
       <p class="muted" style="margin-top:16px;font-size:13px">Pemberi hutang dan peminjam dikelola di Hutang &amp; Piutang, begitu pula akun Pay Later. Mengubah nama kategori ikut mengubah catatan lama yang memakainya.</p>`;
   }
 
-  function repayRow({ r: x, loan, count }, withEdit = true, label = "") {
-    const late = !x.received_on && x.due_date < todayStr();
-    return `<div class="item ${x.received_on ? "got" : ""}">
-      <button class="check ${x.received_on ? "on" : ""}" data-act="toggle-repay" data-id="${x.id}" aria-label="${x.received_on ? "Tandai belum diterima" : "Tandai sudah diterima"}"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+  function repayRow({ r: x, loan }, withEdit = true, label = "") {
+    return `<div class="item">
       <div class="grow"><div class="t">${label || `Piutang · ${esc(loan.borrower)}${loan.title ? ` · ${esc(loan.title)}` : ""}`}</div>
-        <div class="d">Cicilan ${x.seq}/${count} · jatuh tempo ${dateLabel(x.due_date)}${x.received_on ? ` · diterima ${dateLabel(x.received_on)}` : ""}</div></div>
-      ${x.received_on ? "" : late ? `<span class="pill out">Lewat tempo</span>` : `<span class="pill warn">Menunggu</span>`}
-      <div class="amt ${x.received_on ? "in" : ""}">${rp(x.amount)}</div>
+        <div class="d">Pembayaran diterima ${dateLabel(x.received_on)}</div></div>
+      <div class="amt in">${rp(x.amount)}</div>
       ${withEdit ? `<button class="icon-btn" data-act="edit-repay" data-id="${x.id}" aria-label="Ubah">⋯</button>` : ""}
     </div>`;
   }
 
   const lentRow = (l) => `<div class="item"><div class="grow"><div class="t">Pinjaman ke ${esc(l.borrower)}${l.title ? ` · ${esc(l.title)}` : ""}</div><div class="d">${dateLabel(l.lent_on)} · pinjaman diberikan</div></div><div class="amt">${rp(l.principal)}</div></div>`;
 
-  function loanStats(loanId) {
-    const list = S.repayments.filter((x) => x.loan_id === loanId).sort((a, b) => a.seq - b.seq);
-    const got = list.filter((x) => x.received_on);
-    return { list, count: list.length, gotN: got.length, total: sum(list, (x) => x.amount), received: sum(got, (x) => x.amount), done: list.length > 0 && got.length === list.length };
+  function loanStats(l) {
+    const list = S.repayments.filter((x) => x.loan_id === l.id && x.received_on).sort((a, b) => a.received_on.localeCompare(b.received_on));
+    const received = sum(list, (x) => x.amount);
+    return { list, received, remain: Math.max(0, l.principal - received), done: l.principal > 0 && received >= l.principal };
   }
 
   function viewPiutang() {
     const groups = {};
     S.loans.forEach((l) => { (groups[l.borrower.trim().toLowerCase()] ??= []).push(l); });
     const names = Object.keys(groups).sort();
-    const waiting = sum(S.repayments.filter((x) => !x.received_on), (x) => x.amount);
-    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Piutang</h2></div><div class="controls"><span class="muted">Belum diterima <b class="serif in">${rp(waiting)}</b></span><button class="btn primary" data-act="add-loan">+ Beri pinjaman</button></div></div>
+    const waiting = sum(S.loans, (l) => loanStats(l).remain);
+    return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Piutang</h2></div><div class="controls"><span class="muted">Belum kembali <b class="serif in">${rp(waiting)}</b></span><button class="btn primary" data-act="add-loan">+ Beri pinjaman</button></div></div>
       ${names.length ? names.map((n) => {
-        const plans = groups[n].map((l) => ({ l, s: loanStats(l.id) }));
-        const total = sum(plans, (p) => p.s.total);
-        const received = sum(plans, (p) => p.s.received);
-        return `<section class="creditor"><header><h3>${esc(groups[n][0].borrower.trim())}</h3><span class="muted">Belum diterima <b class="serif">${rp(total - received)}</b> dari ${rp(total)}</span></header>
-          ${plans.map(({ l, s: st }) => `<div class="card plan">
+        const plans = groups[n].map((l) => ({ l, st: loanStats(l) }));
+        const total = sum(plans, (p) => p.l.principal);
+        const remain = sum(plans, (p) => p.st.remain);
+        return `<section class="creditor"><header><h3>${esc(groups[n][0].borrower.trim())}</h3><span class="muted">Belum kembali <b class="serif">${rp(remain)}</b> dari ${rp(total)}</span></header>
+          ${plans.map(({ l, st }) => `<div class="card plan">
             <div class="plan-top"><div><div class="t">${esc(l.title || "Pinjaman")}</div>
-              <div class="muted" style="font-size:13px">Diberikan ${dateLabel(l.lent_on)} · ${st.count} cicilan</div></div>
-              <div>${st.done ? `<span class="pill in">LUNAS</span>` : `<span class="pill warn">${st.gotN}/${st.count} diterima</span>`}
+              <div class="muted" style="font-size:13px">Diberikan ${dateLabel(l.lent_on)}</div></div>
+              <div>${st.done ? `<span class="pill in">LUNAS</span>` : `<span class="pill warn">Sisa ${rp(st.remain)}</span>`}
               <button class="icon-btn" data-act="edit-loan" data-id="${l.id}" aria-label="Ubah">⋯</button></div></div>
-            <div class="plan-meta"><div>Dipinjamkan<b>${rp(l.principal)}</b></div><div>Akan kembali<b>${rp(st.total)}</b></div><div>Diterima<b class="in">${rp(st.received)}</b></div><div>Sisa<b class="out">${rp(st.total - st.received)}</b></div></div>
-            <div class="progress"><i style="width:${st.count ? (st.gotN / st.count) * 100 : 0}%"></i></div>
-            <details class="plan-list" data-id="${l.id}"><summary>Daftar cicilan</summary><div class="list">${st.list.map((x) => repayRow({ r: x, loan: l, count: st.count }, true, esc(l.title || "Cicilan"))).join("")}</div></details>
+            <div class="plan-meta"><div>Dipinjamkan<b>${rp(l.principal)}</b></div><div>Sudah kembali<b class="in">${rp(st.received)}</b></div><div>Sisa<b class="out">${rp(st.remain)}</b></div></div>
+            <div class="progress"><i style="width:${l.principal ? Math.min(100, (st.received / l.principal) * 100) : 0}%"></i></div>
+            <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">${st.done ? "" : `<button class="btn primary sm" data-act="add-repay" data-id="${l.id}">+ Catat pembayaran</button>`}</div>
+            ${st.list.length ? `<details class="plan-list" data-id="${l.id}"><summary>Riwayat pembayaran (${st.list.length})</summary><div class="list">${st.list.map((x) => repayRow({ r: x, loan: l }, true, "Pembayaran")).join("")}</div></details>` : ""}
           </div>`).join("")}</section>`;
-      }).join("") : `<div class="card"><div class="empty">Belum ada pinjaman yang Anda berikan. Catat pinjaman ke teman atau keluarga di sini, lengkap dengan jadwal pengembaliannya.</div></div>`}`;
+      }).join("") : `<div class="card"><div class="empty">Belum ada pinjaman yang Anda berikan. Catat pinjaman ke teman atau keluarga di sini. Tidak perlu jadwal, cukup catat setiap kali mereka membayar kembali.</div></div>`}`;
   }
 
   function viewKewajiban() {
@@ -1006,7 +1092,7 @@
       const n = Math.max(1, Number(repeatEl.value) || 1);
       hint.textContent = `Transaksi masuk ke tagihan ${monthLabel(monthEl.value)}, jatuh tempo ${dateLabel(dueDateFor(monthEl.value, a.due_day))}${n > 1 ? `, diulang ${n} bulan` : ""}. Tanggal jatuh tempo mengikuti pengaturan akun.`;
     };
-    dateEl.addEventListener("change", () => { if (dateEl.value) monthEl.value = addMonths(dateEl.value.slice(0, 7), a.bill_offset); showHint(); });
+    dateEl.addEventListener("change", () => { if (dateEl.value) monthEl._dp.set(addMonths(dateEl.value.slice(0, 7), a.bill_offset)); showHint(); });
     monthEl.addEventListener("change", showHint);
     repeatEl.addEventListener("input", showHint);
     showHint();
@@ -1095,83 +1181,56 @@
 
   Object.assign(actions, {
     "add-loan"() {
-      const startDefault = addMonths(curYM(), 1);
-      openModal("Beri pinjaman", `${loanForm()}
-        <h4>Jadwal pengembalian</h4>
-        <div class="row2">
-          <label class="field"><span>Jumlah cicilan (kali)</span><input type="number" name="count" min="1" max="120" required value="1"></label>
-          <label class="field"><span>Nominal per cicilan (Rp)</span><input name="per" data-money inputmode="numeric" required></label>
-        </div>
-        <div class="row2">
-          <label class="field"><span>Mulai bulan</span><input type="month" name="start" required value="${startDefault}"></label>
-          <label class="field"><span>Tanggal jatuh tempo</span>${daySelect("day", startDefault, 25, "start")}</label>
-        </div>
-        <p class="hint">Nominal per cicilan terisi otomatis dari jumlah pinjaman dibagi jumlah cicilan, dan bisa diubah (mis. jika ada tambahan). Pinjaman langsung mengurangi saldo pada tanggal diberikan. Tiap cicilan yang diterima menambah saldo.</p>`,
-      async (f) => {
-        const count = Math.max(1, Number(f.count) || 1);
-        const loan = await run(sb.from("loans_given").insert({ borrower: resolvePerson("borrower", f), title: f.title.trim() || null, principal: money(f.principal), lent_on: f.lent_on }).select().single());
-        const day = dayValue(f.day);
-        const rows = Array.from({ length: count }, (_, k) => ({ loan_id: loan.id, seq: k + 1, due_date: dueDateFor(addMonths(f.start, k), day), amount: money(f.per) }));
-        const { error } = await sb.from("loan_repayments").insert(rows);
-        if (error) { await sb.from("loans_given").delete().eq("id", loan.id); toast(error.message, true); throw error; }
-        toast(`Pinjaman dicatat, ${count} cicilan dijadwalkan`);
+      openModal("Beri pinjaman", `${loanForm()}<p class="hint">Pinjaman langsung mengurangi saldo pada tanggal diberikan. Tidak ada jadwal atau jatuh tempo. Saat peminjam membayar kembali, catat lewat tombol "Catat pembayaran", berapa kali pun dicicil.</p>`, async (f) => {
+        await run(sb.from("loans_given").insert({ borrower: resolvePerson("borrower", f), title: f.title.trim() || null, principal: money(f.principal), lent_on: f.lent_on }), "Pinjaman dicatat");
         await refresh();
       });
-      const pr = $('[name="principal"]', modal);
-      const cnt = $('[name="count"]', modal);
-      const per = $('[name="per"]', modal);
-      let auto = true;
-      per.addEventListener("input", () => { auto = false; });
-      const calc = () => {
-        if (!auto) return;
-        const p = money(pr.value);
-        const c = Math.max(1, Number(cnt.value) || 1);
-        per.value = p ? Math.ceil(p / c).toLocaleString("id-ID") : "";
-      };
-      pr.addEventListener("input", calc);
-      cnt.addEventListener("input", calc);
     },
     "edit-loan"(el) {
       const l = S.loans.find((x) => x.id === el.dataset.id);
-      openModal("Ubah pinjaman", `${loanForm(l)}<p class="hint">Jadwal cicilan diubah satu per satu lewat ⋯ di daftar cicilan.</p><button type="button" class="btn danger sm" data-act="del-loan" data-id="${l.id}">Hapus pinjaman beserta cicilannya</button>`, async (f) => {
+      openModal("Ubah pinjaman", `${loanForm(l)}<button type="button" class="btn danger sm" data-act="del-loan" data-id="${l.id}">Hapus pinjaman beserta riwayat pembayarannya</button>`, async (f) => {
         await run(sb.from("loans_given").update({ borrower: resolvePerson("borrower", f), title: f.title.trim() || null, principal: money(f.principal), lent_on: f.lent_on }).eq("id", l.id), "Tersimpan");
         await refresh();
       });
     },
     async "del-loan"(el) {
-      if (!confirmDelete("pinjaman ini beserta seluruh cicilannya")) return;
+      if (!confirmDelete("pinjaman ini beserta riwayat pembayarannya")) return;
       const ts = nowIso();
       await softDelete("loan_repayments", "loan_id", el.dataset.id, ts);
       await softDelete("loans_given", "id", el.dataset.id, ts, "Dipindah ke Sampah");
       closeModal();
       await refresh();
     },
-    async "toggle-repay"(el) {
-      const x = S.repayments.find((v) => v.id === el.dataset.id);
-      const prev = x.received_on;
-      x.received_on = prev ? null : todayStr();
-      render();
-      const { error } = await sb.from("loan_repayments").update({ received_on: x.received_on }).eq("id", x.id);
-      if (error) { x.received_on = prev; render(); toast(error.message, true); }
+    "add-repay"(el) {
+      const l = S.loans.find((x) => x.id === el.dataset.id);
+      const st = loanStats(l);
+      openModal(`Pembayaran dari ${l.borrower}`, `
+        <div class="row2">
+          <label class="field"><span>Nominal diterima (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${st.remain || ""}"></label>
+          <label class="field"><span>Tanggal diterima</span><input type="date" name="got" required value="${todayStr()}"></label>
+        </div>
+        <p class="hint">Sisa yang belum kembali ${rp(st.remain)}. Boleh dicatat sebagian, berapa kali pun.</p>`,
+      async (f) => {
+        await run(sb.from("loan_repayments").insert({ loan_id: l.id, received_on: f.got, amount: money(f.amount) }), "Pembayaran dicatat");
+        await refresh();
+      }, "Catat");
     },
     "edit-repay"(el) {
       const x = S.repayments.find((v) => v.id === el.dataset.id);
       const loan = S.loans.find((l) => l.id === x.loan_id);
-      openModal(`${loan.borrower} · cicilan ${x.seq}`, `
+      openModal(`Pembayaran dari ${loan.borrower}`, `
         <div class="row2">
           <label class="field"><span>Nominal (Rp)</span><input name="amount" data-money inputmode="numeric" required value="${x.amount}"></label>
-          <label class="field"><span>Jatuh tempo</span><input type="date" name="due" required value="${x.due_date}"></label>
+          <label class="field"><span>Tanggal diterima</span><input type="date" name="got" required value="${x.received_on}"></label>
         </div>
-        <label class="field"><span>Tanggal diterima</span><input type="date" name="got" value="${x.received_on || ""}"></label>
-        <p class="hint">Kosongkan tanggal diterima jika belum diterima.</p>
-        <button type="button" class="btn danger sm" data-act="del-repay" data-id="${x.id}">Hapus cicilan ini</button>`,
+        <button type="button" class="btn danger sm" data-act="del-repay" data-id="${x.id}">Hapus pembayaran ini</button>`,
       async (f) => {
-        await run(sb.from("loan_repayments").update({ amount: money(f.amount), due_date: f.due, received_on: f.got || null }).eq("id", x.id), "Tersimpan");
+        await run(sb.from("loan_repayments").update({ amount: money(f.amount), received_on: f.got }).eq("id", x.id), "Tersimpan");
         await refresh();
       });
     },
     async "del-repay"(el) {
-      if (!confirmDelete("cicilan ini")) return;
+      if (!confirmDelete("pembayaran ini")) return;
       await softDelete("loan_repayments", "id", el.dataset.id, nowIso(), "Dipindah ke Sampah");
       closeModal();
       await refresh();
@@ -1188,7 +1247,7 @@
     ["recurring_expenses", "Rutin", (r) => `${r.name} · ${rp(r.amount)}/bulan`],
     ["categories", "Kategori", (r) => `${r.type === "income" ? "Pemasukan" : "Pengeluaran"} · ${r.name}`],
     ["loans_given", "Piutang", (r) => `${r.borrower}${r.title ? ` · ${r.title}` : ""} · ${rp(r.principal)}`],
-    ["loan_repayments", "Cicilan piutang", (r) => `${(S.loans.find((l) => l.id === r.loan_id) || {}).borrower || "-"} · ke-${r.seq} · ${dateLabel(r.due_date)} · ${rp(r.amount)}`],
+    ["loan_repayments", "Pembayaran piutang", (r) => `${(S.loans.find((l) => l.id === r.loan_id) || {}).borrower || "-"} · diterima ${dateLabel(r.received_on)} · ${rp(r.amount)}`],
     ["paylater_accounts", "Pay Later", (r) => `${r.name} · jatuh tempo tgl ${r.due_day}`],
     ["paylater_charges", "Transaksi Pay Later", (r) => `${(S.plAccounts.find((a) => a.id === r.account_id) || {}).name || "-"} · ${r.note || "Transaksi"} · ${dateLabel(r.charged_on)} · ${rp(r.amount)}`],
   ];
