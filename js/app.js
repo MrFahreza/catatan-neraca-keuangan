@@ -1300,7 +1300,7 @@
         ${it.decide.map((t) => `<span class="gp-note warn">⚠ ${esc(t)}</span>`).join("")}
         ${it.info.map((t) => `<span class="gp-note">${esc(t)}</span>`).join("")}
       </label>
-      <select name="cat_${it.i}" aria-label="Kategori">${catOptions(it.type, it.cat)}</select>
+      <div class="field"><select name="cat_${it.i}" aria-label="Kategori">${catOptions(it.type, it.cat)}</select></div>
       <div class="amt ${out ? "" : "in"}">${out ? "-" : "+"}${rp(Math.abs(it.r.amount))}</div>
     </div>`;
   }
@@ -1368,9 +1368,9 @@
 
   function bulkRow(type) {
     return `<div class="bulk-row">
-      <select name="cat" aria-label="Kategori">${catOptions(type)}</select>
-      <input name="amt" data-money inputmode="numeric" placeholder="Nominal" aria-label="Nominal">
-      <input name="nt" placeholder="Catatan (opsional)" aria-label="Catatan">
+      <div class="field"><select name="cat" aria-label="Kategori">${catOptions(type)}</select></div>
+      <div class="field"><input name="amt" data-money inputmode="numeric" placeholder="Nominal" aria-label="Nominal"></div>
+      <div class="field"><input name="nt" placeholder="Catatan (opsional)" aria-label="Catatan"></div>
       <button type="button" class="icon-btn" data-act="bulk-del" aria-label="Hapus baris">&times;</button>
     </div>`;
   }

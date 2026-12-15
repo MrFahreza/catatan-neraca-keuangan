@@ -462,7 +462,6 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 .gp-hint { font-size: 12.5px; margin: 0 0 6px; }
 .gp-row { display: grid; grid-template-columns: auto 1fr minmax(96px, 130px) auto; gap: 10px; align-items: center; padding: 9px 8px; border-top: 1px solid var(--line); border-radius: 10px; }
 .gp-row.warn { background: var(--warn-soft); }
-.gp-row select { font-size: 13px; padding: 5px 6px; min-width: 0; }
 .gp-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; cursor: pointer; }
 .gp-t { font-weight: 600; overflow-wrap: anywhere; }
 .gp-d { font-size: 12.5px; color: var(--muted); }
@@ -472,13 +471,15 @@ body, .card, .gate-card, .topbar { transition: background-color .25s, border-col
 .gp-row .amt.in { color: var(--in); }
 @media (max-width: 560px) {
   .gp-row { grid-template-columns: auto 1fr auto; }
-  .gp-row select { grid-column: 2 / 4; }
+  .gp-row .field { grid-column: 2 / 4; }
 }
 
 .bulk-row { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(90px, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-.bulk-row select, .bulk-row input { min-width: 0; }
+.bulk-row .field, .gp-row .field { margin: 0; min-width: 0; }
+.bulk-row .field input, .bulk-row .field select, .gp-row .field select { padding: 9px 11px; font-size: 14px; }
+.bulk-row .field select, .gp-row .field select { padding-right: 32px; background-position: right 10px center; }
 @media (max-width: 560px) {
   .bulk-row { grid-template-columns: 1fr 1fr auto; }
-  .bulk-row [name=nt] { grid-column: 1 / 3; grid-row: 2; }
+  .bulk-row .field:nth-child(3) { grid-column: 1 / 3; grid-row: 2; }
   .bulk-row .icon-btn { grid-row: 1 / 3; grid-column: 3; }
 }
