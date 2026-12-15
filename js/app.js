@@ -1400,7 +1400,12 @@
     gateMsg("Memeriksa…", true);
     const { error } = await sb.auth.signInWithPassword({ email: CFG.OWNER_EMAIL, password: $("#gate-input").value });
     btn.disabled = false;
-    if (error) { gateMsg("Kata kunci salah."); $("#gate-input").select(); return; }
+    if (error) {
+      const isNetwork = !error.status || error.status >= 500;
+      gateMsg(isNetwork ? "Tidak bisa terhubung ke server. Periksa internet/VPN/DNS atau coba jaringan lain." : "Kata kunci salah.");
+      $("#gate-input").select();
+      return;
+    }
     $("#gate-input").value = "";
     showApp();
   });
