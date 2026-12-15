@@ -381,6 +381,7 @@
   }
 
   const closeModal = () => modal.close();
+  modal.addEventListener("close", () => { modal.classList.remove("wide"); $("#modal-body").onchange = null; });
   $("#modal-close").addEventListener("click", closeModal);
   $("#modal-cancel").addEventListener("click", closeModal);
   $("#modal-form").addEventListener("submit", async (e) => {
@@ -629,7 +630,7 @@
             <div class="balance"><span class="muted">Diterima ${rp(m.salaryReceived)} dari ${rp(m.salary)}</span><span class="pill ${m.salaryReceived >= m.salary ? "in" : "warn"}">${m.salaryReceived >= m.salary ? "Lengkap" : `Menunggu ${rp(m.salary - m.salaryReceived)}`}</span></div>` : `<div class="empty">Tidak ada gaji terjadwal di bulan ini.</div>`}
         </div>
         <div class="card"><h3>Pemasukan lain · ${monthLabel(S.ym)}</h3>
-          <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button></div>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
           ${incomes.length ? `<div class="list">${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div><button class="icon-btn" data-act="edit-income" data-id="${i.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada pemasukan lain di bulan ini.</div>`}
           <div class="balance"><span class="muted">Total diterima bulan ini (gaji + lain)</span><span class="serif in" style="font-size:20px">${rp(m.incomeReceived)}</span></div>
         </div>
@@ -659,7 +660,7 @@
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pengeluaran</h2></div>${periodBar("month")}</div>
       <div class="grid main">
         <div class="card"><h3>Transaksi</h3>
-          <div class="fab-row"><button class="btn primary sm" data-act="add-exp">+ Catat pengeluaran</button></div>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-exp">+ Catat pengeluaran</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
           ${list.length ? `<div class="list">${list.map((e) => expRow(e)).join("")}</div>` : `<div class="empty">Belum ada pengeluaran di bulan ini. Catat makan, transport, atau belanja harian.</div>`}
         </div>
         <div class="card"><h3>Total bulan ini</h3>
@@ -1259,7 +1260,112 @@
       <label class="field"><span>Catatan (opsional)</span><input name="note" placeholder="mis. makan siang" value="${esc(e.note || "")}"></label>`;
   const expPayload = (f) => ({ category: f.category, spent_on: f.date, amount: money(f.amount), note: f.note.trim() || null });
 
+  const gpNote = (r) => `${r.desc} · GoPay ${r.id}`;
+
+  function gpDuplicate(r, type) {
+    const list = type === "income" ? S.incomes : S.expenses;
+    const dateKey = type === "income" ? "received_on" : "spent_on";
+    const same = list.find((x) => (x.note || "").includes(`GoPay ${r.id}`));
+    if (same) return `Sudah pernah diimpor (ID transaksi sama, tercatat ${dateLabel(same[dateKey])})`;
+    const near = list.find((x) => x[dateKey] === r.date && x.amount === Math.abs(r.amount));
+    if (near) return `Mungkin sudah tercatat: ${near.category}${near.note ? ` · ${near.note}` : ""}, ${dateLabel(near[dateKey])}, ${rp(near.amount)}`;
+    return "";
+  }
+
+  function gpBuild(parsed) {
+    const names = { expense: catList("expense").map((c) => c.name), income: catList("income").map((c) => c.name) };
+    let coins = 0;
+    const items = [];
+    parsed.rows.forEach((r) => {
+      const c = GoPay.classify(r, parsed.owner);
+      if (c.kind === "skip") { coins++; return; }
+      const dup = gpDuplicate(r, c.type);
+      const decide = [c.kind === "review" ? c.flag : "", dup].filter(Boolean);
+      const info = c.kind === "ok" && c.flag ? [c.flag] : [];
+      const fallback = c.type === "income" ? CATEGORIES : EXP_CATS;
+      const avail = names[c.type].length ? names[c.type] : fallback;
+      const cat = c.type === "income" ? (avail.find((n) => n === "Lainnya") || avail[0]) : GoPay.guessCategory(r.desc, avail);
+      items.push({ i: items.length, r, type: c.type, cat, decide, info, checked: !decide.length });
+    });
+    return { items, coins };
+  }
+
+  function gpRow(it) {
+    const out = it.type === "expense";
+    return `<div class="gp-row ${it.decide.length ? "warn" : ""}">
+      <input type="checkbox" id="gp-${it.i}" name="sel_${it.i}" data-gp="${it.i}" ${it.checked ? "checked" : ""}>
+      <label for="gp-${it.i}" class="gp-main">
+        <span class="gp-t">${esc(it.r.desc)}</span>
+        <span class="gp-d">${dateLabel(it.r.date)} · ${esc(it.r.time)}</span>
+        ${it.decide.map((t) => `<span class="gp-note warn">⚠ ${esc(t)}</span>`).join("")}
+        ${it.info.map((t) => `<span class="gp-note">${esc(t)}</span>`).join("")}
+      </label>
+      <select name="cat_${it.i}" aria-label="Kategori">${catOptions(it.type, it.cat)}</select>
+      <div class="amt ${out ? "" : "in"}">${out ? "-" : "+"}${rp(Math.abs(it.r.amount))}</div>
+    </div>`;
+  }
+
+  function gpPreview(parsed) {
+    const { items, coins } = gpBuild(parsed);
+    const decide = items.filter((x) => x.decide.length);
+    const exp = items.filter((x) => !x.decide.length && x.type === "expense");
+    const inc = items.filter((x) => !x.decide.length && x.type === "income");
+    const group = (title, list, hint) => (list.length ? `<div class="gp-group"><div class="gp-head"><h4>${title} (${list.length})</h4><label class="gp-all"><input type="checkbox" data-gp-all ${list.every((x) => x.checked) ? "checked" : ""}> Pilih semua</label></div>${hint ? `<p class="muted gp-hint">${hint}</p>` : ""}${list.map(gpRow).join("")}</div>` : "");
+    const body = `<p class="muted gp-sum">Periode ${esc(parsed.period || "-")} · ${items.length} transaksi terbaca${coins ? ` · ${coins} cashback GoPay Coins diabaikan` : ""}. Centang yang ingin dimasukkan, lalu ubah kategori bila perlu.</p>
+      <div id="gp-total" class="gp-total"></div>
+      ${group("Perlu keputusan Anda", decide, "Tidak dicentang otomatis karena kemungkinan sudah tercatat atau bukan pengeluaran/pemasukan sebenarnya.")}
+      ${group("Pengeluaran", exp)}
+      ${group("Pemasukan", inc)}`;
+    modal.classList.add("wide");
+    openModal("Impor riwayat GoPay", body, async (f) => {
+      const pick = items.filter((it) => f[`sel_${it.i}`] === "on");
+      if (!pick.length) { toast("Belum ada transaksi yang dipilih", true); return "keep"; }
+      const mk = (it) => ({ category: f[`cat_${it.i}`], amount: Math.abs(it.r.amount), note: gpNote(it.r) });
+      const exps = pick.filter((it) => it.type === "expense").map((it) => ({ ...mk(it), spent_on: it.r.date }));
+      const incs = pick.filter((it) => it.type === "income").map((it) => ({ ...mk(it), received_on: it.r.date }));
+      try {
+        if (exps.length) await run(sb.from("expenses").insert(exps));
+        if (incs.length) await run(sb.from("incomes").insert(incs));
+        toast(`${exps.length} pengeluaran dan ${incs.length} pemasukan dimasukkan`);
+      } finally {
+        await refresh();
+      }
+    }, "Masukkan");
+
+    const bodyEl = $("#modal-body");
+    const recalc = () => {
+      const on = $$("[data-gp]:checked", bodyEl).map((el) => items[Number(el.dataset.gp)]);
+      const e = sum(on.filter((x) => x.type === "expense"), (x) => Math.abs(x.r.amount));
+      const i = sum(on.filter((x) => x.type === "income"), (x) => x.r.amount);
+      $("#gp-total").innerHTML = `Dipilih <b>${on.length}</b> transaksi · pengeluaran <b class="out">${rp(e)}</b> · pemasukan <b class="in">${rp(i)}</b>`;
+      $("#modal-submit").textContent = on.length ? `Masukkan ${on.length} transaksi` : "Masukkan";
+    };
+    bodyEl.onchange = (ev) => {
+      if (ev.target.matches("[data-gp-all]")) $$("[data-gp]", ev.target.closest(".gp-group")).forEach((el) => { el.checked = ev.target.checked; });
+      recalc();
+    };
+    recalc();
+  }
+
+  function pickGoPayPdf() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/pdf,.pdf";
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      toast("Membaca PDF…");
+      try {
+        gpPreview(await GoPay.parseFile(file));
+      } catch (e) {
+        toast(e.message || "Gagal membaca PDF", true);
+      }
+    });
+    input.click();
+  }
+
   Object.assign(actions, {
+    "import-gopay"() { pickGoPayPdf(); },
     kw(el) { S.kw = el.dataset.v; render(); },
 
     "add-exp"() {
