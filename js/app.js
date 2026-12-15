@@ -381,7 +381,7 @@
   }
 
   const closeModal = () => modal.close();
-  modal.addEventListener("close", () => { modal.classList.remove("wide"); $("#modal-body").onchange = null; });
+  modal.addEventListener("close", () => { modal.classList.remove("wide"); $("#modal-body").onchange = null; $("#modal-body").oninput = null; });
   $("#modal-close").addEventListener("click", closeModal);
   $("#modal-cancel").addEventListener("click", closeModal);
   $("#modal-form").addEventListener("submit", async (e) => {
@@ -630,7 +630,7 @@
             <div class="balance"><span class="muted">Diterima ${rp(m.salaryReceived)} dari ${rp(m.salary)}</span><span class="pill ${m.salaryReceived >= m.salary ? "in" : "warn"}">${m.salaryReceived >= m.salary ? "Lengkap" : `Menunggu ${rp(m.salary - m.salaryReceived)}`}</span></div>` : `<div class="empty">Tidak ada gaji terjadwal di bulan ini.</div>`}
         </div>
         <div class="card"><h3>Pemasukan lain · ${monthLabel(S.ym)}</h3>
-          <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-income">+ Tambah pemasukan</button><button class="btn ghost sm" data-act="bulk-income">Catat banyak sekaligus</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
           ${incomes.length ? `<div class="list">${incomes.map((i) => `<div class="item"><div class="grow"><div class="t">${esc(i.category)}</div><div class="d">${dateLabel(i.received_on)}${i.note ? ` · ${esc(i.note)}` : ""}</div></div><div class="amt in">${rp(i.amount)}</div><button class="icon-btn" data-act="edit-income" data-id="${i.id}" aria-label="Ubah">⋯</button></div>`).join("")}</div>` : `<div class="empty">Belum ada pemasukan lain di bulan ini.</div>`}
           <div class="balance"><span class="muted">Total diterima bulan ini (gaji + lain)</span><span class="serif in" style="font-size:20px">${rp(m.incomeReceived)}</span></div>
         </div>
@@ -660,7 +660,7 @@
     return `<div class="page-head"><div class="ph"><small class="eyebrow">${eyebrow()}</small><h2>Pengeluaran</h2></div>${periodBar("month")}</div>
       <div class="grid main">
         <div class="card"><h3>Transaksi</h3>
-          <div class="fab-row"><button class="btn primary sm" data-act="add-exp">+ Catat pengeluaran</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
+          <div class="fab-row"><button class="btn primary sm" data-act="add-exp">+ Catat pengeluaran</button><button class="btn ghost sm" data-act="bulk-exp">Catat banyak sekaligus</button><button class="btn ghost sm" data-act="import-gopay">Impor GoPay (PDF)</button></div>
           ${list.length ? `<div class="list">${list.map((e) => expRow(e)).join("")}</div>` : `<div class="empty">Belum ada pengeluaran di bulan ini. Catat makan, transport, atau belanja harian.</div>`}
         </div>
         <div class="card"><h3>Total bulan ini</h3>
@@ -1364,8 +1364,65 @@
     input.click();
   }
 
+  const BULK_ROWS = 3;
+
+  function bulkRow(type) {
+    return `<div class="bulk-row">
+      <select name="cat" aria-label="Kategori">${catOptions(type)}</select>
+      <input name="amt" data-money inputmode="numeric" placeholder="Nominal" aria-label="Nominal">
+      <input name="nt" placeholder="Catatan (opsional)" aria-label="Catatan">
+      <button type="button" class="icon-btn" data-act="bulk-del" aria-label="Hapus baris">&times;</button>
+    </div>`;
+  }
+
+  function bindMoney(root) {
+    $$("[data-money]", root).forEach((el) => {
+      if (el.dataset.bound) return;
+      el.dataset.bound = "1";
+      el.addEventListener("input", () => { const d = el.value.replace(/\D/g, ""); el.value = d ? Number(d).toLocaleString("id-ID") : ""; });
+    });
+  }
+
+  function openBulk(type) {
+    const isExp = type === "expense";
+    const body = `<label class="field"><span>Tanggal untuk semua transaksi</span><input type="date" name="date" required value="${S.ym === curYM() ? todayStr() : `${S.ym}-01`}"></label>
+      <div id="bulk-rows" data-type="${type}">${Array.from({ length: BULK_ROWS }, () => bulkRow(type)).join("")}</div>
+      <button type="button" class="btn ghost sm" data-act="bulk-add">+ Tambah baris</button>
+      <div id="bulk-total" class="gp-total"></div>`;
+    openModal(isExp ? "Catat banyak pengeluaran" : "Catat banyak pemasukan", body, async (f) => {
+      const rows = $$(".bulk-row", $("#bulk-rows")).map((r) => ({ category: $("[name=cat]", r).value, amount: money($("[name=amt]", r).value), note: $("[name=nt]", r).value.trim() || null }));
+      const filled = rows.filter((r) => r.amount || r.note);
+      if (filled.some((r) => !r.amount)) { toast("Ada baris yang berisi catatan tapi nominalnya kosong", true); return "keep"; }
+      if (!filled.length) { toast("Isi minimal satu transaksi", true); return "keep"; }
+      const dateKey = isExp ? "spent_on" : "received_on";
+      await run(sb.from(isExp ? "expenses" : "incomes").insert(filled.map((r) => ({ ...r, [dateKey]: f.date }))), `${filled.length} ${isExp ? "pengeluaran" : "pemasukan"} dicatat`);
+      await refresh();
+    }, "Simpan semua");
+    const box = $("#bulk-rows");
+    const recalc = () => {
+      const vals = $$("[name=amt]", box).map((el) => money(el.value)).filter(Boolean);
+      $("#bulk-total").innerHTML = `${vals.length} transaksi · total <b class="${isExp ? "out" : "in"}">${rp(sum(vals, (v) => v))}</b>`;
+    };
+    $("#modal-body").oninput = recalc;
+    bindMoney(box);
+    recalc();
+  }
+
   Object.assign(actions, {
     "import-gopay"() { pickGoPayPdf(); },
+    "bulk-exp"() { openBulk("expense"); },
+    "bulk-income"() { openBulk("income"); },
+    "bulk-add"() {
+      const box = $("#bulk-rows");
+      box.insertAdjacentHTML("beforeend", bulkRow(box.dataset.type));
+      bindMoney(box);
+      $$(".bulk-row", box).pop().querySelector("[name=amt]").focus();
+    },
+    "bulk-del"(el) {
+      const box = $("#bulk-rows");
+      if ($$(".bulk-row", box).length > 1) el.closest(".bulk-row").remove();
+      $("#modal-body").oninput();
+    },
     kw(el) { S.kw = el.dataset.v; render(); },
 
     "add-exp"() {
